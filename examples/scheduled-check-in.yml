@@ -1,0 +1,55 @@
+# Optional: the daily expiry check, plus a check-in that helps you notice when scheduled runs stop.
+# To use it, copy it to .github/workflows/expiry.yml on the default branch of the repository your
+# client's site is deployed from, and list only that site's hosts. The setup, step by step:
+# https://github.com/hal-boring-utils/check-expiry-action#optional-notice-when-scheduled-runs-stop
+name: Expiry check with check-in
+
+on:
+  schedule:
+    - cron: '17 6 * * *' # every day at 06:17 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  expiry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: hal-boring-utils/check-expiry-action@b8c29cd135213babea9be6117c0f29460992d5df # v1.1.5
+        with:
+          # Example hosts: replace them with the hosts of the site this repository deploys.
+          domains: |
+            example.com
+            www.example.com
+
+  # Only on a scheduled run's first attempt, and only after the expiry job passed. Runs started by
+  # hand and re-runs skip this job, so they can't hide a schedule that stopped.
+  check_in:
+    needs: expiry
+    if: github.event_name == 'schedule' && github.run_attempt == '1' && needs.expiry.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check in with Boring Utils
+        shell: bash
+        env:
+          CHECK_IN_URL: ${{ secrets.BORING_UTILS_EXPIRY_PING }}
+        run: |
+          # Anyone with the link can check in, so keep it out of the log and out of curl's arguments.
+          set +x
+          # The link ends in 43 ASCII letters, digits, hyphens or underscores. Send nothing else.
+          LC_ALL=C
+          base='https://boringutils.com/api/beat/'
+          id=${CHECK_IN_URL#"$base"}
+          if [[ $CHECK_IN_URL != "$base"* || ${#id} -ne 43 || $id == *[!A-Za-z0-9_-]* ]]; then
+            echo "::warning::No check-in was sent: the secret BORING_UTILS_EXPIRY_PING isn't just the job's link."
+            exit 0
+          fi
+
+          # One request, 15 seconds at most. The expiry check has passed, so a problem here only warns.
+          curl_exit=0
+          http_code=$(curl -q --config - --silent --proto '=https' --max-time 15 \
+            --output /dev/null --write-out '%{http_code}' \
+            <<< "url = \"$CHECK_IN_URL\"" 2>/dev/null) || curl_exit=$?
+          if [[ $curl_exit != 0 || $http_code != 200 ]]; then
+            echo "::warning::The expiry check passed, but its check-in wasn't confirmed (curl exit $curl_exit, HTTP ${http_code:-none})."
+          fi

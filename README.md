@@ -48,6 +48,26 @@ A failed run is the only alert this action gives, and it can’t promise that al
 
 See [GitHub’s docs on scheduled events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). A quiet inbox doesn’t mean a run passed: look at the workflow’s runs now and then.
 
+## Optional: notice when scheduled runs stop
+
+A scheduled run that never starts leaves no failed run to notice. [`examples/scheduled-check-in.yml`](examples/scheduled-check-in.yml) adds a second job to the daily check: after a scheduled check passes, it calls a private link at [Boring Utils job check-ins](https://boringutils.com/job-check-ins), and we email you if the next call is late. The action itself still needs no account and sends us nothing. Check-ins are a separate hosted service: one job is free, with a confirmed email address, and the call carries no domain, repository name or result.
+
+Use it in the repository a client’s site is deployed from, and list only that site’s hosts: [GitHub’s terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions) keep its hosted runners for the repository’s own project. Before you turn it on in a private repository, check your [Actions time allowance](https://docs.github.com/en/billing/concepts/product-billing/github-actions): the second job uses runner time too.
+
+1. [Add a job](https://boringutils.com/job-check-ins) that runs every 1 day with, say, 6 hours’ grace. Its name appears in the emails, so keep private client details out of it.
+2. Save its link, shown once, as a [repository Actions secret](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets) named `BORING_UTILS_EXPIRY_PING`. Use the link for this workflow only, and keep it out of files, logs and issues: anyone who has it can check in. Skip the backup steps shown beside it.
+3. Copy the template to `.github/workflows/expiry.yml` on the default branch, in place of the basic workflow, and replace the example hosts.
+4. After the next scheduled run, look for “On time” beside the job on [your jobs page](https://boringutils.com/manage). Until we count a first check-in, nothing can be late and no email goes out.
+5. Still “Waiting for its first ping”? In Actions, find a scheduled run (runs started by hand and re-runs skip `check_in`), see that `expiry` passed, and read any warning on `check_in`. Check the secret’s name, and save the link in it again if in doubt. If you no longer have the link, make a new URL beside the job and update the secret. Then wait for the next scheduled run.
+
+What to expect:
+
+- **Late** is counted from the last check-in, not from a time of day: about 30 hours with the settings above, which leaves room for [GitHub’s delays](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). The run may be delayed or dropped, the check may have failed (warnings fail it by default), or the call may not have reached us, so look at the runs in Actions.
+- **A run that passes doesn’t clear it by itself:** a later check-in that we count does. Runs started by hand and re-runs don’t check in: the template needs a `schedule` event and a [`github.run_attempt`](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts) of 1.
+- **On time** doesn’t mean every date was read: an unknown registration date alone doesn’t fail the check.
+- **A check-in the workflow can’t confirm** shows a warning, and the run still passes. We may have counted it anyway.
+- **Our emails** can be late or go missing too, so look at the runs now and then.
+
 ## What it checks
 
 For each domain:
