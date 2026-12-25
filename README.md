@@ -69,12 +69,18 @@ If the expiry date of `example.com` is unknown, the run then fails, even with `f
 
 ### Use it with the check-in template
 
-The [check-in template below](#optional-notice-when-scheduled-runs-stop) still pins v1.1.5, which doesn’t have this input, so adding the input alone changes nothing. In your copy’s `expiry` job, make both changes, so that the step reads like the one above with your own hosts:
+The [check-in template below](#optional-notice-when-scheduled-runs-stop) still pins v1.1.5, which doesn’t have this input, so adding the input alone changes nothing.
 
-1. Replace the whole `- uses:` line, with its commit SHA and `# v1.1.5` comment, with `- uses: hal-boring-utils/check-expiry-action@v1.2.0`.
-2. Under `with:`, keep your `domains:` list and add `require-registration: example.com`, indented like `domains:`, with your own registered domain in place of `example.com`.
+**Before you start, check that HTTPS works on the bare domain.** The exact bare registered domain (the apex, such as `example.com`) must be in `domains` as well as in `require-registration`. The action checks TLS on port 443 for every entry in `domains`. If the apex fails that check, the `expiry` job fails and the run doesn’t check in, even when RDAP returns a readable expiry date.
 
-An unknown date for that domain then fails the `expiry` job, and that run doesn’t check in. Re-running it, or starting a run by hand, can’t check in either, even if it passes: only a later scheduled run that passes can.
+If only `www` has working HTTPS, list just `www.example.com` in `domains`, omit `require-registration` for this site, and monitor the registration of `example.com` separately through its registrar.
+
+If the run log shows `certificate: OK` and a registration expiry date for the apex, make both changes in your copy’s `expiry` job:
+
+1. Replace the whole `- uses:` line, including its commit SHA and `# v1.1.5` comment, with `- uses: hal-boring-utils/check-expiry-action@1c1de52a094870988bdc057d29d349c0f2f66342 # v1.2.0`.
+2. Under `with:`, keep your `domains:` list, with the apex in it, and add `require-registration: example.com`, indented like `domains:`, with your own registered domain in place of `example.com`.
+
+An unknown registration date for that domain then fails the `expiry` job, and that run doesn’t check in. Re-running it, or starting a run by hand, can’t check in either, even if it passes: only a later scheduled run that passes on its first attempt can.
 
 ## Optional: notice when scheduled runs stop
 
