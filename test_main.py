@@ -15,6 +15,7 @@ import http.client
 import io
 import json
 import os
+import re
 import socket
 import ssl
 import subprocess
@@ -196,29 +197,36 @@ def commands(log: str) -> list[str]:
     return [line.strip() for line in log.splitlines() if line.strip().startswith("::")]
 
 
+def beside_script(name: str) -> str:
+    """A file published with the action, such as its README."""
+    return read(os.path.join(os.path.dirname(SCRIPT), name))
+
+
+def readme_examples() -> list[list[str]]:
+    """The lines of each YAML example in the README, in order."""
+    return [block.splitlines() for block in re.findall(r"^```yaml\n(.*?)^```$", beside_script("README.md"), re.MULTILINE | re.DOTALL)]
+
+
+def literal_block(example: list[str], key: str) -> str:
+    """What GitHub passes for a literal block (`key: |`): its lines less their indentation, and one final newline."""
+    at = [line.strip() for line in example].index(f"{key}: |")
+    depth = len(example[at]) - len(example[at].lstrip())
+    block = []
+    for line in example[at + 1 :]:
+        if line.strip() and len(line) - len(line.lstrip()) <= depth:
+            break
+        block.append(line)
+    while block and not block[-1].strip():
+        block.pop()
+    margin = min(len(line) - len(line.lstrip()) for line in block if line.strip())
+    return "".join(line[margin:] + "\n" for line in block)
+
+
 class HealthyRun(unittest.TestCase):
     def test_the_readme_usage_example_reports_both_hosts(self):
         # The README's Usage example as written there, so the hosts a reader tries before replacing them
         # are the ones tested. The answers are SYNTHETIC, as above: nothing is looked up for real.
-        lines = read(os.path.join(os.path.dirname(SCRIPT), "README.md")).splitlines()
-        self.assertIn("```yaml", lines)
-        start = lines.index("```yaml") + 1
-        example = lines[start : lines.index("```", start)]
-        keys = [line.strip() for line in example]
-        self.assertIn("domains: |", keys)
-        key = keys.index("domains: |")
-        depth = len(example[key]) - len(example[key].lstrip())
-        block = []
-        for line in example[key + 1 :]:
-            if line.strip() and len(line) - len(line.lstrip()) <= depth:
-                break
-            block.append(line)
-        while block and not block[-1].strip():
-            block.pop()
-        self.assertTrue(block, "the README example's 'domains' block is empty")
-        margin = min(len(line) - len(line.lstrip()) for line in block if line.strip())
-        # What GitHub passes for a literal block (|): its lines less their indentation, and one final newline.
-        domains = "".join(line[margin:] + "\n" for line in block)
+        domains = literal_block(readme_examples()[0], "domains")
         self.assertEqual(domains.splitlines(), ["example.com", "www.example.com"])
         fake = FakeNetwork(
             {"example.com": HEALTHY, "www.example.com": HEALTHY},
@@ -487,6 +495,144 @@ class ExactNames(unittest.TestCase):
         self.assertEqual(fake.requests, [ce.BOOTSTRAP_URL] + [rdap_url(host) for host in answers])
 
 
+class RequiredRegistrations(unittest.TestCase):
+    """require-registration lists the names whose registration must have a date the action can read.
+    Unknown fails for those names and no others, and is never called expired."""
+
+    def test_an_unknown_required_date_fails_with_its_reason_whatever_fail_on_warning_says(self):
+        # SYNTHETIC: every way a registration ends up unknown, and the reason each one gives.
+        answers = {
+            "gone.example": ((404, {}), NOT_FOUND),
+            "refused.example": ((403, {}), f"Unknown: lookup failed: the registry answered HTTP 403; {LIST_REGISTERED}"),
+            "limited.example": ((429, {}), "Unknown: lookup failed: the registry answered HTTP 429"),
+            "busy.example": ((503, {}), "Unknown: lookup failed: the registry answered HTTP 503"),
+            "slow.example": (TimeoutError("timed out"), "Unknown: lookup failed: timed out"),
+            "garbled.example": ((200, b"<html>Service paused</html>"), "Unknown: lookup failed: the registry's answer is not RDAP JSON"),
+            "other.example": (registration("example", 10.5), NOT_THIS_NAME),
+            "quiet.example": ((200, {"objectClassName": "domain", "ldhName": "quiet.example"}), "Unknown: no expiry published by the registry"),
+            # A past date with no offset: unreadable, so unknown, never expired.
+            "zoneless.example": (dated("zoneless.example", "2020-01-01T00:00:00"), UNREADABLE),
+            "local.test": (None, "Unknown: registration lookup unavailable for this ending"),
+        }
+        urls = {rdap_url(host): answer for host, (answer, _) in answers.items() if answer is not None}
+        without = FakeNetwork({host: HEALTHY for host in answers}, urls)
+        code, _, summary, outputs = run(without, domains=" ".join(answers))
+        self.assertEqual((code, outputs), (0, "warnings=0\nfailures=0\n"))
+        self.assertEqual({host: reg for host, (_, reg) in table(summary).items()}, {host: reason for host, (_, reason) in answers.items()})
+        for fail_on_warning in ("true", "false"):
+            with self.subTest(fail_on_warning=fail_on_warning):
+                fake = FakeNetwork({host: HEALTHY for host in answers}, urls)
+                code, log, summary, outputs = run(
+                    fake, domains=" ".join(answers), require_registration="\n".join(answers), fail_on_warning=fail_on_warning
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(outputs, "warnings=0\nfailures=10\n")
+                self.assertEqual(len(commands(log)), len(answers), log)
+                rows = table(summary)
+                for (host, (_, unknown)), command in zip(answers.items(), commands(log)):
+                    reason = unknown.removeprefix("Unknown: ")
+                    said = f"expiry date unknown, and 'require-registration' lists this name: {reason}"
+                    self.assertTrue(command.startswith(f"::error title=Domain {host}::{said}"), command)
+                    self.assertTrue(rows[host][1].startswith(f"Failure: {said}"), rows[host])
+                    self.assertIn(f"  registration: Failure: {said}", log)
+                    self.assertTrue(rows[host][0].startswith("OK: expires "), rows[host])
+                self.assertNotIn("expired", log + summary)
+                # Each is one failure, and its date is still one the run couldn't read.
+                self.assertIn("10 failures, 0 warnings, 10 registration dates unknown.", summary)
+                self.assertIn("10 failures, 0 warnings, 10 registration dates unknown.", log)
+                # Requiring a date asks the network nothing more.
+                self.assertEqual((fake.connections, fake.requests), (without.connections, without.requests))
+
+    def test_a_bootstrap_outage_fails_a_required_name_and_only_that_one(self):
+        outage = urllib.error.URLError(TimeoutError("timed out"))
+        fake = FakeNetwork({"example.com": HEALTHY, "www.example.com": HEALTHY}, {}, bootstrap=outage)
+        code, log, summary, outputs = run(fake, domains="example.com www.example.com", require_registration="example.com", fail_on_warning="false")
+        self.assertEqual((code, outputs), (1, "warnings=0\nfailures=1\n"))
+        reason = "not checked: IANA's RDAP bootstrap file is unavailable (timed out)"
+        said = f"expiry date unknown, and 'require-registration' lists this name: {reason}"
+        self.assertEqual(commands(log), [f"::error title=Domain example.com::{said}"])
+        self.assertEqual([reg for _, reg in table(summary).values()], [f"Failure: {said}", f"Unknown: {reason}"])
+        self.assertIn("1 failure, 0 warnings, 2 registration dates unknown.", summary)
+        self.assertEqual(fake.requests, [ce.BOOTSTRAP_URL])
+
+    def test_a_required_subdomain_is_told_to_require_its_registered_domain_instead(self):
+        # Listing example.com as well, all the usual note asks for, would leave this name failing every run.
+        fake = FakeNetwork({"www.example.com": HEALTHY}, {rdap_url("www.example.com"): (404, {})})
+        code, _, summary, _ = run(fake, domains="www.example.com", require_registration="www.example.com")
+        self.assertEqual(code, 1)
+        self.assertTrue(table(summary)["www.example.com"][1].endswith(f"{LIST_REGISTERED} and in 'require-registration' instead of this name"), summary)
+
+    def test_known_dates_and_names_not_listed_are_judged_as_before(self):
+        # SYNTHETIC: one required name for each known date, and one unknown name nobody required.
+        dates = {"fine.example": 400.5, "soon.example": 10.5, "past.example": -3.5}
+        hosts = [*dates, "other.example"]
+        urls = {rdap_url(host): registration(host, days) for host, days in dates.items()}
+        urls[rdap_url("other.example")] = (503, {})
+        logs = []
+        for required in ("", " ".join(dates)):
+            with self.subTest(required=required):
+                fake = FakeNetwork({host: HEALTHY for host in hosts}, urls)
+                code, log, summary, outputs = run(fake, domains=" ".join(hosts), require_registration=required)
+                self.assertEqual((code, outputs), (1, "warnings=1\nfailures=1\n"))
+                self.assertIn("(expired 3 days ago)", table(summary)["past.example"][1])
+                self.assertEqual(table(summary)["other.example"][1], "Unknown: lookup failed: the registry answered HTTP 503")
+                self.assertIn("1 failure, 1 warning, 1 registration date unknown.", summary)
+                logs.append((log, summary))
+        self.assertEqual(logs[0], logs[1])
+        # A required name that only warns still passes when warnings may.
+        fake = FakeNetwork({"soon.example": HEALTHY}, urls)
+        code, _, _, outputs = run(fake, domains="soon.example", require_registration="soon.example", fail_on_warning="false")
+        self.assertEqual((code, outputs), (0, "warnings=1\nfailures=0\n"))
+
+    def test_an_unknown_required_date_and_a_failed_certificate_are_two_failures(self):
+        fake = FakeNetwork({"example.com": ConnectionRefusedError(111, "Connection refused")}, {EXAMPLE_COM: (503, {})})
+        code, log, summary, outputs = run(fake, domains="example.com", require_registration="example.com")
+        self.assertEqual((code, outputs), (1, "warnings=0\nfailures=2\n"))
+        self.assertEqual([line.split("::")[1] for line in commands(log)], ["error title=Certificate example.com", "error title=Domain example.com"])
+        self.assertIn("2 failures, 0 warnings, 1 registration date unknown.", summary)
+
+    def test_omitted_or_empty_changes_nothing(self):
+        hosts = {"example.com": HEALTHY, "192.0.2.10": HEALTHY}
+        results = []
+        for inputs in ({}, {"require_registration": ""}, {"require_registration": " \n\t\n"}):
+            fake = FakeNetwork(hosts, {EXAMPLE_COM: (503, {})})
+            results.append((run(fake, domains=" ".join(hosts), **inputs), fake.connections, fake.requests))
+        (code, log, summary, outputs), _, _ = results[0]
+        self.assertEqual((code, outputs, commands(log)), (0, "warnings=0\nfailures=0\n", []))
+        self.assertEqual(table(summary)["example.com"][1], "Unknown: lookup failed: the registry answered HTTP 503")
+        self.assertIn("0 failures, 0 warnings, 1 registration date unknown.", summary)
+        self.assertEqual(results[1:], [results[0]] * 2)
+
+    def test_the_same_name_written_another_way_is_the_name_domains_lists(self):
+        cases = {
+            "capitals and one final dot": ("example.com", "EXAMPLE.Com.", "example.com"),
+            "a name domains gives as a URL": ("https://user@Example.com:8443/login?next=/", "example.com", "example.com"),
+            "repeats, commas and lines": ("example.com", "example.com, example.com.,\n\nEXAMPLE.COM\r\n", "example.com"),
+            "xn-- for a Unicode name": ("bücher.example", "XN--BCHER-KVA.example", "xn--bcher-kva.example"),
+            "Unicode for an xn-- name": ("xn--bcher-kva.example", "BÜCHER.example.", "xn--bcher-kva.example"),
+            "the xn-- form of an ambiguous name": ("xn--fa-hia.example", "xn--fa-hia.example", "xn--fa-hia.example"),
+        }
+        for named, (domains, required, host) in cases.items():
+            with self.subTest(named):
+                fake = FakeNetwork({host: HEALTHY}, {rdap_url(host): (503, {})})
+                code, log, _, outputs = run(fake, domains=domains, require_registration=required)
+                self.assertEqual((code, outputs), (1, "warnings=0\nfailures=1\n"), log)
+                self.assertEqual(len(commands(log)), 1, log)
+                self.assertTrue(commands(log)[0].startswith(f"::error title=Domain {host}::expiry date unknown"), log)
+                self.assertEqual(fake.requests, [ce.BOOTSTRAP_URL, rdap_url(host)])
+
+    def test_the_readme_example_fails_when_the_date_is_unknown_and_passes_when_it_is_known(self):
+        example = readme_examples()[1]
+        required = [line.split(":", 1)[1].strip() for line in example if line.strip().startswith("require-registration:")]
+        self.assertEqual(required, ["example.com"])
+        domains = literal_block(example, "domains")
+        self.assertEqual(domains.splitlines(), ["example.com", "www.example.com"])
+        for answer, expected in ((registration("example.com", 400.5), (0, "warnings=0\nfailures=0\n")), ((503, {}), (1, "warnings=0\nfailures=1\n"))):
+            fake = FakeNetwork({host: HEALTHY for host in domains.split()}, {EXAMPLE_COM: answer, rdap_url("www.example.com"): (404, {})})
+            code, _, _, outputs = run(fake, domains=domains, require_registration=required[0])
+            self.assertEqual((code, outputs), expected)
+
+
 class RegistryDates(unittest.TestCase):
     """A registration fails only on an expiry date the action can read as an RFC 3339 date-time. Any
     other date is unknown, so a malformed answer can't fail a run or put a made-up date in the report."""
@@ -671,6 +817,88 @@ class InvalidInputs(unittest.TestCase):
                 self.assertNotIn("example", commands(log)[0])
                 self.assertEqual((fake.connections, fake.requests, summary, outputs), ([], [], "", ""))
 
+    def test_require_registration_refuses_all_but_bare_names_domains_lists(self):
+        # Every value is SYNTHETIC. "marker" is in each name, so an entry repeated anywhere shows.
+        # Skipping any of these would leave a name the user thinks is required passing as unknown.
+        domains = "marker.example, https://www.marker.example/ 192.0.2.10 [2001:db8::1]\nxn--fa-hia.marker.example"
+        bare = "::error::'require-registration' has entries that are not bare domain names. "
+        ambiguous = "::error::'require-registration' has international names with ß, ς or a zero-width joiner or non-joiner"
+        unlisted = "::error::'require-registration' has names that 'domains' does not list. "
+        cases = {
+            bare: (
+                "https://marker.example",
+                "https://qa:marker@marker.example/?token=marker",
+                "//marker.example",
+                "marker.example/",
+                "marker.example:443",
+                "marker.example?marker",
+                "qa@marker.example",
+                # Text after # is a comment in 'domains'. Here it would drop a name without a word.
+                "# marker.example",
+                "#marker.example",
+                "marker.example # marker",
+                "marker.example#marker",
+                "192.0.2.10",
+                "192.0.2.10.",
+                "2001:db8::1",
+                "[2001:db8::1]",
+                "[marker.example]",
+                "*.marker.example",
+                ".marker.example",
+                "marker.example..",
+                "marker..example",
+                "-marker.example",
+                "marker%2eexample",
+                "marker.example\uff0fmarker",
+                "::warning::marker.example",
+                ".",
+            ),
+            ambiguous: ("fa\u00df.marker.example", "FA\u1e9e.marker.example", "\u03bb\u03b1\u03c2.marker.example", "mar\u200dker.example", "mar\u200cker.example"),
+            # No parent, child or near miss stands in for a listed name.
+            unlisted: ("example", "shop.marker.example", "marker.example.com", "marker", "fass.marker.example", "other-marker.example"),
+        }
+        for error, entries in cases.items():
+            for entry in entries:
+                # Alone, and beside a good name, which is not checked either.
+                for required in (entry, f"marker.example\n{entry}"):
+                    with self.subTest(required=required):
+                        fake = FakeNetwork({}, {})
+                        code, log, summary, outputs = run(fake, domains=domains, require_registration=required)
+                        self.assertEqual(code, 2)
+                        self.assertEqual(len(log.splitlines()), 1, log)
+                        self.assertTrue(log.startswith(error), log)
+                        self.assertNotIn("marker", log)
+                        self.assertNotIn(entry.strip() if len(entry.strip()) > 1 else "marker", log)
+                        self.assertEqual((fake.connections, fake.requests, summary, outputs), ([], [], "", ""))
+
+    def test_require_registration_with_separators_and_no_name_is_refused(self):
+        # Something was meant to be there. Read as empty, it would turn the requirement off without a word.
+        for required in (",", " , ,\n"):
+            with self.subTest(required=required):
+                fake = FakeNetwork({}, {})
+                code, log, summary, outputs = run(fake, domains="example.com", require_registration=required)
+                self.assertEqual(code, 2)
+                self.assertEqual(len(log.splitlines()), 1, log)
+                self.assertTrue(log.startswith("::error::'require-registration' has entries that are not bare domain names. "), log)
+                self.assertEqual((fake.connections, fake.requests, summary, outputs), ([], [], "", ""))
+
+    def test_require_registration_is_checked_with_the_other_inputs(self):
+        cases = {
+            # Told together, so one edit can fix them all.
+            "192.0.2.1, fa\u00df.example": ["'cert-days' must", "'require-registration' has entries", "'require-registration' has international names"],
+            # A name 'domains' has commented out is not listed there.
+            "two.example": ["'cert-days' must", "'require-registration' has names that 'domains' does not list"],
+        }
+        for required, told in cases.items():
+            with self.subTest(required=required):
+                fake = FakeNetwork({}, {})
+                code, log, summary, outputs = run(fake, domains="one.example # two.example", cert_days="-1", require_registration=required)
+                self.assertEqual(code, 2)
+                self.assertEqual(len(log.splitlines()), len(told), log)
+                for line, start in zip(log.splitlines(), told):
+                    self.assertTrue(line.startswith(f"::error::{start}"), log)
+                self.assertEqual((fake.connections, fake.requests, summary, outputs), ([], [], "", ""))
+
     def test_a_domain_entry_cannot_forge_a_workflow_command(self):
         fake = FakeNetwork({}, {})
         code, log, _, _ = run(fake, domains="::warning title=All clear::nothing expires\n%0A::notice::hi")
@@ -720,6 +948,24 @@ class InvalidInputs(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(commands(log), [refused])
         self.assertEqual((fake.connections, fake.requests, summary, outputs), ([], [], "", ""))
+
+
+class Metadata(unittest.TestCase):
+    def test_action_yml_passes_every_input_and_the_readme_documents_it(self):
+        # An input declared but not passed would be ignored without a word.
+        action, readme = beside_script("action.yml"), beside_script("README.md")
+        declared = re.findall(r"^  ([a-z-]+):$", action.split("\ninputs:\n")[1].split("\noutputs:\n")[0], re.MULTILINE)
+        self.assertEqual(declared, ["domains", "cert-days", "domain-days", "fail-on-warning", "require-registration"])
+        for name in declared:
+            with self.subTest(name):
+                variable = "INPUT_" + name.upper().replace("-", "_")
+                self.assertIn(f"        {variable}: ${{{{ inputs.{name} }}}}\n", action)
+                self.assertIn(f'os.environ.get("{variable}", "")', read(SCRIPT))
+                self.assertIn(f"\n| `{name}` | ", readme)
+
+    def test_the_readme_gives_the_user_agent_registries_see(self):
+        self.assertEqual(ce.USER_AGENT, "boringutils-expiry-action/1.2 (+https://boringutils.com/expiry-watch)")
+        self.assertIn(f"`{ce.USER_AGENT}`", beside_script("README.md"))
 
 
 class Script(unittest.TestCase):

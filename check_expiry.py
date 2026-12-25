@@ -6,10 +6,11 @@ started (a GitHub runner) and connects only to the hosts listed (port 443), IANA
 file and the registries' RDAP servers. Nothing is sent to Boring Utils.
 
 Inputs come from environment variables (set by action.yml):
-  INPUT_DOMAINS          domains or IP addresses, separated by newlines, commas or spaces (URLs work too)
-  INPUT_CERT_DAYS        "auto" (default) or a whole number of days, 0 or more
-  INPUT_DOMAIN_DAYS      days before registration expiry to warn, 0 or more (default 30)
-  INPUT_FAIL_ON_WARNING  "true" (default) or "false"
+  INPUT_DOMAINS               domains or IP addresses, separated by newlines, commas or spaces (URLs work too)
+  INPUT_CERT_DAYS             "auto" (default) or a whole number of days, 0 or more
+  INPUT_DOMAIN_DAYS           days before registration expiry to warn, 0 or more (default 30)
+  INPUT_FAIL_ON_WARNING       "true" (default) or "false"
+  INPUT_REQUIRE_REGISTRATION  names from INPUT_DOMAINS whose registration fails when its date is unknown (default none)
 
 Results go to stdout, GitHub annotations, $GITHUB_STEP_SUMMARY and $GITHUB_OUTPUT.
 Exit code 1 when anything failed, or when anything warned and fail-on-warning is true;
@@ -33,7 +34,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-USER_AGENT = "boringutils-expiry-action/1.1 (+https://boringutils.com/expiry-watch)"
+USER_AGENT = "boringutils-expiry-action/1.2 (+https://boringutils.com/expiry-watch)"
 BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json"
 CONNECT_TIMEOUT = 10
 RDAP_TIMEOUT = 15
@@ -50,6 +51,11 @@ LONG_LIVED_WARN_DAYS = 30
 IDNA_DEVIATIONS = frozenset(
     "\N{LATIN SMALL LETTER SHARP S}\N{GREEK SMALL LETTER FINAL SIGMA}\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}"
 )
+# Why an input that has them is refused, after the input's name.
+AMBIGUOUS_NAMES = (
+    "has international names with ß, ς or a zero-width joiner or non-joiner, which tools convert to "
+    "two different domains. List each in its xn-- form."
+)
 # The registry has no record of exactly this name. Names are never guessed up to a parent, so a
 # listed subdomain usually ends here.
 LIST_REGISTERED = "if it's a subdomain, also list its registered domain (such as example.com for www.example.com) in 'domains'"
@@ -64,6 +70,8 @@ BRACKETED_HOST = re.compile(r"\[([^\[\]]+)\](?::[0-9]+)?")
 # full date, T, hours, minutes and seconds, an optional fraction, then Z or a numeric offset. ASCII
 # digits only; T and Z in either case.
 RDAP_DATE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]+))?(?:[Zz]|([+-])([0-9]{2}):([0-9]{2}))")
+# What parse_domains reads as a separator, a comment or a part of a URL. A bare name has none of these.
+NOT_BARE = frozenset(",#/?:@[]")
 # Characters Markdown or HTML could read as markup inside a table cell.
 MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|~&!#$])")
 # What a registry lookup can raise: network and TLS errors, broken HTTP, a URL urllib refuses.
@@ -90,6 +98,7 @@ class Settings:
     cert_setting: str
     domain_days: int
     fail_on_warning: bool
+    required: frozenset[str]
 
 
 # ---------- pure helpers (unit tested) ----------
@@ -136,6 +145,14 @@ def parse_domains(text: str) -> list[str]:
         if host and host not in seen:
             seen.append(host)
     return seen
+
+
+def parse_required(text: str) -> list[str]:
+    """The names in require-registration, each written the way parse_domains writes the same name.
+    Only a bare name is read. A URL, a comment, or separators with no name between them stay as typed,
+    so the input check can refuse them rather than drop a name someone meant to require."""
+    entries = text.replace(",", " ").split() or text.split()
+    return [entry if NOT_BARE.intersection(entry) else parse_domains(entry)[0] for entry in entries]
 
 
 def host_kind(host: str) -> str | None:
@@ -302,6 +319,18 @@ def domain_finding(expires: datetime | None, now: datetime, warn_days: int) -> F
     if left < warn_days:
         return Finding(WARN, f"{text}; warns under {warn_days} days")
     return Finding(OK, text)
+
+
+def required_finding(registration: Finding) -> Finding:
+    """The finding for a registration whose date is required: unknown is a failure that keeps its reason,
+    and anything else stands."""
+    if registration.level != UNKNOWN:
+        return registration
+    text = f"expiry date unknown, and 'require-registration' lists this name: {registration.summary}"
+    # Listing the registered domain in 'domains' alone would leave this name failing every run.
+    if text.endswith(LIST_REGISTERED):
+        text += " and in 'require-registration' instead of this name"
+    return Finding(FAIL, text)
 
 
 def lookup_reason(error: Exception) -> str:
@@ -477,10 +506,7 @@ def read_settings() -> tuple[Settings, list[str]]:
             "List each as a domain name or IP address, on its own or as the host of a URL."
         )
     if ambiguous:
-        errors.append(
-            "'domains' has international names with ß, ς or a zero-width joiner or non-joiner, which tools convert to "
-            "two different domains. List each in its xn-- form."
-        )
+        errors.append(f"'domains' {AMBIGUOUS_NAMES}")
     if not domains:
         errors.append("No domains given. Set the 'domains' input.")
     cert_setting = os.environ.get("INPUT_CERT_DAYS", "").strip().lower() or "auto"
@@ -497,7 +523,20 @@ def read_settings() -> tuple[Settings, list[str]]:
     fail_text = os.environ.get("INPUT_FAIL_ON_WARNING", "").strip().lower() or "true"
     if fail_text not in ("true", "false"):
         errors.append("'fail-on-warning' must be 'true' or 'false'.")
-    return Settings(domains, cert_setting, domain_days, fail_text == "true"), errors
+    required = parse_required(os.environ.get("INPUT_REQUIRE_REGISTRATION", ""))
+    refused = [name for name in required if host_kind(name) != "name"]
+    ambiguous = [name for name in refused if IDNA_DEVIATIONS.intersection(name)]
+    if len(refused) > len(ambiguous):
+        errors.append(
+            "'require-registration' has entries that are not bare domain names. "
+            "List each as a name on its own: no URL, port, IP address or # comment."
+        )
+    if ambiguous:
+        errors.append(f"'require-registration' {AMBIGUOUS_NAMES}")
+    # Only once every entry reads as a name: the words of a refused comment are not names to list.
+    if not refused and any(name not in domains for name in required):
+        errors.append("'require-registration' has names that 'domains' does not list. List each in both inputs.")
+    return Settings(domains, cert_setting, domain_days, fail_text == "true", frozenset(required)), errors
 
 
 def main() -> int:
@@ -510,9 +549,14 @@ def main() -> int:
     now = datetime.now(timezone.utc)
     registry = Registry(now, settings.domain_days)
     rows: list[tuple[str, Finding, Finding]] = []
+    unknown = 0
     for host in settings.domains:
         cert = check_certificate(host, now, settings.cert_setting)
         registration = registry.check(host)
+        # Counted first: a required date that is unknown is a failure, and still a date nobody could read.
+        unknown += registration.level == UNKNOWN
+        if host in settings.required:
+            registration = required_finding(registration)
         rows.append((host, cert, registration))
         print(host)
         print(f"  certificate: {ICON[cert.level]}: {cert.summary}")
@@ -525,7 +569,6 @@ def main() -> int:
     findings = [finding for _, cert, reg in rows for finding in (cert, reg)]
     failures = sum(f.level == FAIL for f in findings)
     warnings = sum(f.level == WARN for f in findings)
-    unknown = sum(f.level == UNKNOWN for f in findings)
 
     if settings.cert_setting == "auto":
         cert_rule = "auto (an eighth of the lifetime for certificates of 100 days or less, else 30 days)"

@@ -48,6 +48,34 @@ A failed run is the only alert this action gives, and it can’t promise that al
 
 See [GitHub’s docs on scheduled events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). A quiet inbox doesn’t mean a run passed: look at the workflow’s runs now and then.
 
+## Optional: fail when a registration date is unknown
+
+Sometimes the action can’t tell when a registration expires, for example because the registry is down or its answer has no date the action can read. By default that shows as “Unknown”, and an unknown date alone doesn’t fail the run. To make it fail for a client’s domain, name that domain in `require-registration`, available from `v1.2.0`. In the [workflow above](#usage), the step becomes:
+
+```yaml
+      - uses: hal-boring-utils/check-expiry-action@v1.2.0
+        with:
+          domains: |
+            example.com
+            www.example.com
+          require-registration: example.com
+```
+
+If the expiry date of `example.com` is unknown, the run then fails, even with `fail-on-warning: false`. The failure gives the reason and never says the domain expired. `www.example.com` isn’t named in `require-registration`, so an unknown date there still doesn’t fail the run on its own.
+
+- **Name registered domains, not their subdomains.** `www.example.com` usually has no registration record of its own, and requiring a name without one fails every run.
+- **First check that there is a date to read.** A registry may not publish one. Run the check without `require-registration`: if the domain’s registration says “no expiry published by the registry” or “registration lookup unavailable for this ending”, requiring it would fail every run for as long as that lasts.
+- **When it fails, look up the expiry date with the domain’s registrar.** A registry outage or rate limit fails the run too, and the action asks about each name only once per run. If the reason says `HTTP 429`, the registry is limiting requests. Don’t re-run right away: wait until the limit has passed, or leave it to the next scheduled run.
+
+### Use it with the check-in template
+
+The [check-in template below](#optional-notice-when-scheduled-runs-stop) still pins v1.1.5, which doesn’t have this input, so adding the input alone changes nothing. In your copy’s `expiry` job, make both changes, so that the step reads like the one above with your own hosts:
+
+1. Replace the whole `- uses:` line, with its commit SHA and `# v1.1.5` comment, with `- uses: hal-boring-utils/check-expiry-action@v1.2.0`.
+2. Under `with:`, keep your `domains:` list and add `require-registration: example.com`, indented like `domains:`, with your own registered domain in place of `example.com`.
+
+An unknown date for that domain then fails the `expiry` job, and that run doesn’t check in. Re-running it, or starting a run by hand, can’t check in either, even if it passes: only a later scheduled run that passes can.
+
 ## Optional: notice when scheduled runs stop
 
 A scheduled run that never starts leaves no failed run to notice. [`examples/scheduled-check-in.yml`](examples/scheduled-check-in.yml) adds a second job to the daily check: after a scheduled check passes, it calls a private link at [Boring Utils job check-ins](https://boringutils.com/job-check-ins), and we email you if the next call is late. The action itself still needs no account and sends us nothing. Check-ins are a separate hosted service: one job is free, with a confirmed email address, and the call carries no domain, repository name or result.
@@ -64,7 +92,7 @@ What to expect:
 
 - **Late** is counted from the last check-in, not from a time of day: about 30 hours with the settings above, which leaves room for [GitHub’s delays](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). The run may be delayed or dropped, the check may have failed (warnings fail it by default), or the call may not have reached us, so look at the runs in Actions.
 - **A run that passes doesn’t clear it by itself:** a later check-in that we count does. Runs started by hand and re-runs don’t check in: the template needs a `schedule` event and a [`github.run_attempt`](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts) of 1.
-- **On time** doesn’t mean every date was read: an unknown registration date alone doesn’t fail the check.
+- **On time** doesn’t mean every date was read: an unknown registration date alone doesn’t fail the check, unless you [change your copy to require it](#use-it-with-the-check-in-template).
 - **A check-in the workflow can’t confirm** shows a warning, and the run still passes. We may have counted it anyway.
 - **Our emails** can be late or go missing too, so look at the runs now and then.
 
@@ -73,7 +101,7 @@ What to expect:
 For each domain:
 
 - **Certificate.** The action connects to port 443, sends the host name (SNI) and verifies the chain and the host name with Python’s `ssl.create_default_context()` and the runner’s trust store. Then it reads the certificate’s start and expiry dates. If verification fails, that’s a failure, with the reason: an expired certificate, a hostname mismatch, a self-signed certificate, or a chain it can’t complete (`unable to get local issuer certificate`). If it can’t connect at all, that’s a failure too, reported as “could not check” and never as “expired”.
-- **Domain registration.** It asks the registry for the name’s TLD, found in IANA’s bootstrap file (`https://data.iana.org/rdap/dns.json`), about exactly the name you list, over RDAP, and reads the expiry date: the event whose `eventAction` is `expiration`. It uses an answer only when it is the registry’s domain record of that same name: its `objectClassName` is `domain`, and each name it gives (`ldhName`, `unicodeName`) is the name you listed. A subdomain such as `www.example.com` usually has no record of its own, so its registration shows as “Unknown” with a note to list its registered domain too: list `example.com` as well, and the `example.com` row has the date. When the registry is down, doesn’t know the name, answers about a different name, or answers without an expiry date or with one the action can’t read as a full RFC 3339 date and time with its UTC offset (RDAP’s date format, [RFC 9083, section 3](https://www.rfc-editor.org/rfc/rfc9083#section-3)), or when IANA’s bootstrap file gives no RDAP lookup for the name’s ending, the registration shows as “Unknown” with the reason, and the run doesn’t fail for it. Each name is looked up and counted once, however you write it: as a URL, in capitals, with a final dot, or an international name in Unicode or in its `xn--` form.
+- **Domain registration.** It asks the registry for the name’s TLD, found in IANA’s bootstrap file (`https://data.iana.org/rdap/dns.json`), about exactly the name you list, over RDAP, and reads the expiry date: the event whose `eventAction` is `expiration`. It uses an answer only when it is the registry’s domain record of that same name: its `objectClassName` is `domain`, and each name it gives (`ldhName`, `unicodeName`) is the name you listed. A subdomain such as `www.example.com` usually has no record of its own, so its registration shows as “Unknown” with a note to list its registered domain too: list `example.com` as well, and the `example.com` row shows its date, if the registry gives one the action can read. When the registry is down, doesn’t know the name, answers about a different name, or answers without an expiry date or with one the action can’t read as a full RFC 3339 date and time with its UTC offset (RDAP’s date format, [RFC 9083, section 3](https://www.rfc-editor.org/rfc/rfc9083#section-3)), or when IANA’s bootstrap file gives no RDAP lookup for the name’s ending, the registration shows as “Unknown” with the reason, and that alone doesn’t fail the run unless [`require-registration`](#optional-fail-when-a-registration-date-is-unknown) lists the name. Each name is looked up and counted once, however you write it: as a URL, in capitals, with a final dot, or an international name in Unicode or in its `xn--` form.
 - **IP addresses** get the certificate check only.
 
 Results go to the run log and to the job summary, a table with a row for each host and a count of failures, warnings and unknown registration dates. Failures and warnings also appear as annotations; GitHub shows only a limited number of annotations per step, so the log and the summary are the full record. Each expiry is shown as an ISO 8601 time in UTC, such as `2027-08-13T04:00:00Z`, with any fraction of a second a registry gives, to the microsecond.
@@ -88,7 +116,7 @@ Everything runs on the runner, which connects to:
 - `data.iana.org`, once per run, for the bootstrap file (data that lists each TLD’s RDAP server)
 - each registry’s RDAP server, once per domain name you list, and any address it redirects to
 
-Requests to IANA and the registries name the action in their user agent, `boringutils-expiry-action/1.1 (+https://boringutils.com/expiry-watch)`, so their operators can see what is asking. Each name is looked up as itself, so the registries see every domain name you list, subdomains included.
+Requests to IANA and the registries name the action in their user agent, `boringutils-expiry-action/1.2 (+https://boringutils.com/expiry-watch)`, so their operators can see what is asking. Each name is looked up as itself, so the registries see every domain name you list, subdomains included.
 
 ## Inputs
 
@@ -98,10 +126,13 @@ Requests to IANA and the registries name the action in their user agent, `boring
 | `cert-days` | `auto` | When a certificate warns. `auto` uses the lifetime rule below. A whole number warns when fewer than that many days are left; `0` never warns. An expired certificate always fails. |
 | `domain-days` | `30` | Warn when a registration expires in fewer than this many days. A whole number; `0` never warns. An expired registration always fails. |
 | `fail-on-warning` | `true` | `true` or `false`. With `false`, warnings are reported without failing the step. Failures always fail it. |
+| `require-registration` | (none) | Names whose registration must have a known expiry date, separated by newlines, commas or spaces. For these names, an unknown date is a failure, whatever `fail-on-warning` says. Each must be a bare name that `domains` lists too, such as `example.com`. Capitals, one final dot, repeats, and an international name in Unicode or in its `xn--` form are fine. |
 
 Everything from the first `#` on a line to the end of that line is read as a comment, even when the `#` is inside a URL. So the line `https://app.example.com/#/login, https://api.example.com/` checks `app.example.com` and skips `api.example.com`, because that host comes after the `#`. To keep later hosts from being dropped, put each URL on its own line, or remove the `#` and everything after it from each URL before you list it.
 
 An input the action can’t read, such as `cert-days: -5`, an entry in `domains` that isn’t a domain name or IP address, an international name it could read as two different domains (see [Limits](#limits)), or `fail-on-warning: no`, fails the step with an error that names the input and says what it accepts, before anything is checked. This covers a lone `.`, a leading dot, more than one final dot (one final dot is fine), and brackets left unclosed, followed by anything but a numeric port, or around anything but an IPv6 address, such as `.example.com` or `[2001:db8::1]unexpected`: they’re refused, never trimmed into a host you didn’t list.
+
+`require-registration` is stricter, so that a typo can’t quietly leave a name out. A URL, a port, an IP address, a `#` comment or a name that `domains` doesn’t list fails the step the same way. The name itself must be listed: `www.example.com` in `domains` doesn’t cover `example.com`.
 
 The error doesn’t repeat what you typed, so with a long list, check each entry against the rules above. That isn’t a way to keep a value private: GitHub may show a step’s inputs in the run log itself. List host names in `domains`, never a URL with a user name, password or token in it.
 
@@ -110,9 +141,9 @@ The error doesn’t repeat what you typed, so with a long list, check each entry
 | Output | Meaning |
 | --- | --- |
 | `warnings` | Number of warnings. |
-| `failures` | Number of failures: an expired, untrusted or unreachable certificate, or an expired registration. |
+| `failures` | Number of failures: an expired, untrusted or unreachable certificate, an expired registration, or an unknown date for a name in `require-registration`. |
 
-Each host counts once for its certificate and once for its registration.
+Each host counts once for its certificate and once for its registration. The run log and the job summary also count unknown registration dates. An unknown date for a name in `require-registration` counts there and as a failure.
 
 ## The lifetime rule (`cert-days: auto`)
 
@@ -125,7 +156,7 @@ Certificates valid for only a few days have hours left by this rule, so a daily 
 
 ## Limits
 
-- **Exact names only, on purpose.** Earlier releases guessed a host’s registered domain from its last two or three labels, and the guess could be someone else’s registration: `shop.example.co.at` was looked up as `co.at`, and any date the registry gave for `co.at` was reported on that row. The action now looks up exactly the name you list and uses only the registry’s record of that name, so it doesn’t report another registration’s date as yours. In exchange, a subdomain’s registration is “Unknown” unless you list its registered domain too, and the registries see each name you list.
+- **Exact names only, on purpose.** Earlier releases guessed a host’s registered domain from its last two or three labels, and the guess could be someone else’s registration: `shop.example.co.at` was looked up as `co.at`, and any date the registry gave for `co.at` was reported on that row. The action now looks up exactly the name you list and uses only the registry’s record of that name, so it doesn’t report another registration’s date as yours. In exchange, a subdomain’s own registration usually shows as “Unknown”, so list its registered domain too, and the registries see each name you list.
 - **International names with ß, ς, or a zero-width joiner or non-joiner** go in their `xn--` form. IDNA 2008 encodes `faß.de` as `xn--fa-hia.de`, while the older IDNA 2003, which [Python’s built-in codec](https://docs.python.org/3/library/codecs.html#module-encodings.idna) follows, makes it `fass.de`: two different domains. Rather than check the wrong one, the action stops with an error that asks for the `xn--` form.
 - **One address.** The certificate check connects to whichever address the runner resolves. Behind a CDN or load balancer, other edges or nodes can serve a different certificate.
 - **Expired certificates.** When verification fails, the action reports the reason but not the dates, because Python only reads the dates of a certificate it verified.

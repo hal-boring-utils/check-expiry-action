@@ -19,9 +19,13 @@ inputs:
     required: false
     default: '30'
   fail-on-warning:
-    description: "'true' or 'false'. With 'true', warnings fail the step too. Failures (an expired, untrusted or unreachable certificate, or an expired registration) always fail it."
+    description: "'true' or 'false'. With 'true', warnings fail the step too. Failures (an expired, untrusted or unreachable certificate, an expired registration, or an unknown date for a name in 'require-registration') always fail it."
     required: false
     default: 'true'
+  require-registration:
+    description: "Names whose registration expiry date must be known, separated by newlines, commas or spaces. When the date of one is unknown, for any reason, that is a failure, whatever 'fail-on-warning' says. List bare names that 'domains' lists too: a URL, a port, an IP address, a # comment or a name 'domains' does not list fails the step before anything is checked. Empty, the default, requires none: an unknown date is reported and does not fail the step."
+    required: false
+    default: ''
 
 outputs:
   warnings:
@@ -41,5 +45,6 @@ runs:
         INPUT_CERT_DAYS: ${{ inputs.cert-days }}
         INPUT_DOMAIN_DAYS: ${{ inputs.domain-days }}
         INPUT_FAIL_ON_WARNING: ${{ inputs.fail-on-warning }}
+        INPUT_REQUIRE_REGISTRATION: ${{ inputs.require-registration }}
       # -I: isolated mode, so nothing in the caller's working directory is imported.
       run: python3 -I "$GITHUB_ACTION_PATH/check_expiry.py"
