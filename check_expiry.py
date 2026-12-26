@@ -2,8 +2,9 @@
 """Check TLS certificate and domain registration expiry for a list of domains.
 
 Made by Boring Utils (https://boringutils.com). Python 3 standard library only. It runs where it is
-started (a GitHub runner) and connects only to the hosts listed (port 443), IANA's RDAP bootstrap
-file and the registries' RDAP servers. Nothing is sent to Boring Utils.
+started (a GitHub runner) and connects only to the hosts listed (port 443, except the names in
+registration-only), IANA's RDAP bootstrap file and the registries' RDAP servers. Nothing is sent to
+Boring Utils.
 
 Inputs come from environment variables (set by action.yml):
   INPUT_DOMAINS               domains or IP addresses, separated by newlines, commas or spaces (URLs work too)
@@ -11,6 +12,7 @@ Inputs come from environment variables (set by action.yml):
   INPUT_DOMAIN_DAYS           days before registration expiry to warn, 0 or more (default 30)
   INPUT_FAIL_ON_WARNING       "true" (default) or "false"
   INPUT_REQUIRE_REGISTRATION  names from INPUT_DOMAINS whose registration fails when its date is unknown (default none)
+  INPUT_REGISTRATION_ONLY     names from INPUT_DOMAINS that get no TLS check, and whose registration date is required (default none)
 
 Results go to stdout, GitHub annotations, $GITHUB_STEP_SUMMARY and $GITHUB_OUTPUT.
 Exit code 1 when anything failed, or when anything warned and fail-on-warning is true;
@@ -34,7 +36,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-USER_AGENT = "boringutils-expiry-action/1.2 (+https://boringutils.com/expiry-watch)"
+USER_AGENT = "boringutils-expiry-action/1.3 (+https://boringutils.com/expiry-watch)"
 BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json"
 CONNECT_TIMEOUT = 10
 RDAP_TIMEOUT = 15
@@ -57,8 +59,20 @@ AMBIGUOUS_NAMES = (
     "two different domains. List each in its xn-- form."
 )
 # The registry has no record of exactly this name. Names are never guessed up to a parent, so a
-# listed subdomain usually ends here.
-LIST_REGISTERED = "if it's a subdomain, also list its registered domain (such as example.com for www.example.com) in 'domains'"
+# listed subdomain usually ends here. 'domains' alone would add a TLS check that a domain without
+# HTTPS can only fail.
+LIST_REGISTERED = (
+    "if it's a subdomain, also list its registered domain (such as example.com for www.example.com) in 'domains', "
+    "and in 'registration-only' too if that domain serves no HTTPS"
+)
+# The inputs that require a name's expiry date. Each says what to do next about a subdomain it lists by
+# mistake, since LIST_REGISTERED alone would leave that name failing every run.
+REQUIRING = {
+    "require-registration": "name that domain in 'require-registration' instead of this name",
+    "registration-only": "take this name out of 'registration-only', and out of 'domains' too if it serves no HTTPS",
+}
+# The other reason a registry has no record of a name: its registration is gone. Never a name to drop.
+CHECK_REGISTRAR = "if it's a registered domain, keep it listed and check with its registrar"
 
 # A host name label: letters, digits, hyphens and underscores, 1 to 63 long, no hyphen at either end.
 HOST_LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
@@ -99,6 +113,7 @@ class Settings:
     domain_days: int
     fail_on_warning: bool
     required: frozenset[str]
+    registration_only: frozenset[str]
 
 
 # ---------- pure helpers (unit tested) ----------
@@ -147,10 +162,10 @@ def parse_domains(text: str) -> list[str]:
     return seen
 
 
-def parse_required(text: str) -> list[str]:
-    """The names in require-registration, each written the way parse_domains writes the same name.
-    Only a bare name is read. A URL, a comment, or separators with no name between them stay as typed,
-    so the input check can refuse them rather than drop a name someone meant to require."""
+def parse_names(text: str) -> list[str]:
+    """The names in require-registration or registration-only, each written the way parse_domains writes
+    the same name. Only a bare name is read. A URL, a comment, or separators with no name between them
+    stay as typed, so the input check can refuse them rather than drop a name someone meant to list."""
     entries = text.replace(",", " ").split() or text.split()
     return [entry if NOT_BARE.intersection(entry) else parse_domains(entry)[0] for entry in entries]
 
@@ -321,15 +336,16 @@ def domain_finding(expires: datetime | None, now: datetime, warn_days: int) -> F
     return Finding(OK, text)
 
 
-def required_finding(registration: Finding) -> Finding:
-    """The finding for a registration whose date is required: unknown is a failure that keeps its reason,
-    and anything else stands."""
-    if registration.level != UNKNOWN:
+def required_finding(registration: Finding, inputs: list[str]) -> Finding:
+    """The finding for a registration whose date these inputs (keys of REQUIRING) require: unknown is one
+    failure that names them and keeps its reason. Anything else stands, as does a date none requires."""
+    if registration.level != UNKNOWN or not inputs:
         return registration
-    text = f"expiry date unknown, and 'require-registration' lists this name: {registration.summary}"
-    # Listing the registered domain in 'domains' alone would leave this name failing every run.
+    listed = " and ".join(f"'{name}'" for name in inputs)
+    text = f"expiry date unknown, and {listed} {'lists' if len(inputs) == 1 else 'list'} this name: {registration.summary}"
     if text.endswith(LIST_REGISTERED):
-        text += " and in 'require-registration' instead of this name"
+        steps = ", and ".join(REQUIRING[name] for name in inputs)
+        text += f"; only if this name is a subdomain listed in error, {steps}; {CHECK_REGISTRAR}"
     return Finding(FAIL, text)
 
 
@@ -429,7 +445,8 @@ class Registry:
         except LOOKUP_ERRORS as error:
             return Finding(UNKNOWN, f"lookup failed: {lookup_reason(error)}")
         # Not found is unknown, not a warning: a listed subdomain usually isn't a registration of its
-        # own, and a host whose domain really is gone fails its certificate check.
+        # own, and a host whose domain really is gone fails its certificate check, or, in
+        # registration-only, fails because its date is required.
         if status == 404:
             return Finding(UNKNOWN, f"not found in the registry under this exact name; {LIST_REGISTERED}")
         # A rate limit (429) says nothing about the name, so it gets no advice about subdomains.
@@ -492,6 +509,26 @@ def tally(failures: int, warnings: int, unknown: int) -> str:
     return f"{plural(failures, 'failure')}, {plural(warnings, 'warning')}, {plural(unknown, 'registration date')} unknown."
 
 
+def read_names(name: str, text: str, domains: list[str]) -> tuple[frozenset[str], list[str]]:
+    """The names an input picks from 'domains', and a message for each way the input is invalid. The
+    messages give the input's name, never an entry."""
+    names = parse_names(text)
+    errors: list[str] = []
+    refused = [entry for entry in names if host_kind(entry) != "name"]
+    ambiguous = [entry for entry in refused if IDNA_DEVIATIONS.intersection(entry)]
+    if len(refused) > len(ambiguous):
+        errors.append(
+            f"'{name}' has entries that are not bare domain names. "
+            "List each as a name on its own: no URL, port, IP address or # comment."
+        )
+    if ambiguous:
+        errors.append(f"'{name}' {AMBIGUOUS_NAMES}")
+    # Only once every entry reads as a name: the words of a refused comment are not names to list.
+    if not refused and any(entry not in domains for entry in names):
+        errors.append(f"'{name}' has names that 'domains' does not list. List each in both inputs.")
+    return frozenset(names), errors
+
+
 def read_settings() -> tuple[Settings, list[str]]:
     """The action's inputs, and a message for each one that is invalid."""
     errors: list[str] = []
@@ -523,20 +560,11 @@ def read_settings() -> tuple[Settings, list[str]]:
     fail_text = os.environ.get("INPUT_FAIL_ON_WARNING", "").strip().lower() or "true"
     if fail_text not in ("true", "false"):
         errors.append("'fail-on-warning' must be 'true' or 'false'.")
-    required = parse_required(os.environ.get("INPUT_REQUIRE_REGISTRATION", ""))
-    refused = [name for name in required if host_kind(name) != "name"]
-    ambiguous = [name for name in refused if IDNA_DEVIATIONS.intersection(name)]
-    if len(refused) > len(ambiguous):
-        errors.append(
-            "'require-registration' has entries that are not bare domain names. "
-            "List each as a name on its own: no URL, port, IP address or # comment."
-        )
-    if ambiguous:
-        errors.append(f"'require-registration' {AMBIGUOUS_NAMES}")
-    # Only once every entry reads as a name: the words of a refused comment are not names to list.
-    if not refused and any(name not in domains for name in required):
-        errors.append("'require-registration' has names that 'domains' does not list. List each in both inputs.")
-    return Settings(domains, cert_setting, domain_days, fail_text == "true", frozenset(required)), errors
+    required, problems = read_names("require-registration", os.environ.get("INPUT_REQUIRE_REGISTRATION", ""), domains)
+    errors += problems
+    registration_only, problems = read_names("registration-only", os.environ.get("INPUT_REGISTRATION_ONLY", ""), domains)
+    errors += problems
+    return Settings(domains, cert_setting, domain_days, fail_text == "true", required, registration_only), errors
 
 
 def main() -> int:
@@ -550,13 +578,16 @@ def main() -> int:
     registry = Registry(now, settings.domain_days)
     rows: list[tuple[str, Finding, Finding]] = []
     unknown = 0
+    requiring = {"require-registration": settings.required, "registration-only": settings.registration_only}
     for host in settings.domains:
-        cert = check_certificate(host, now, settings.cert_setting)
+        if host in settings.registration_only:
+            cert = Finding(SKIP, "no TLS check, because 'registration-only' lists this name")
+        else:
+            cert = check_certificate(host, now, settings.cert_setting)
         registration = registry.check(host)
         # Counted first: a required date that is unknown is a failure, and still a date nobody could read.
         unknown += registration.level == UNKNOWN
-        if host in settings.required:
-            registration = required_finding(registration)
+        registration = required_finding(registration, [name for name, hosts in requiring.items() if host in hosts])
         rows.append((host, cert, registration))
         print(host)
         print(f"  certificate: {ICON[cert.level]}: {cert.summary}")

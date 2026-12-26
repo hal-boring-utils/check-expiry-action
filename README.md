@@ -1,10 +1,10 @@
 # Check certificate and domain expiry
 
-A GitHub Action for a scheduled workflow: it checks the TLS certificate and the domain registration of each domain you list, and fails the run when one is close to expiring, or when a certificate can’t be verified or reached. Every result goes to the run log and the job summary.
+A GitHub Action for a scheduled workflow. By default, it checks the TLS certificate and the domain registration of each domain you list, and fails the run when either has expired or is close to expiring, or when a certificate can’t be verified or reached. Every result goes to the run log and the job summary.
 
-It runs on your runner and needs no account, API key or token. It’s one Python 3 script that uses only the standard library: GitHub fetches the action like any other, but no extra packages are installed and no dependency code is downloaded at runtime. The only data it fetches is the RDAP data described below, and it sends nothing to us: no telemetry. GitHub’s Ubuntu and macOS runners already have `python3`; Windows runners are untested.
+It runs on your runner and needs no account, API key or token. It’s one Python 3 script that uses only the standard library: GitHub fetches the action like any other, but no extra packages are installed and no dependency code is downloaded at runtime. Besides your hosts’ certificates, the only data it fetches is the RDAP data described below, and it sends nothing to us: no telemetry. GitHub’s Ubuntu and macOS runners already have `python3`; Windows runners are untested.
 
-Made by Boring Utils ([boringutils.com](https://boringutils.com)), the studio behind the hosted [Expiry Watch](https://boringutils.com/expiry-watch). This action doesn’t use Expiry Watch or any Boring Utils server.
+Made by Boring Utils ([boringutils.com](https://boringutils.com)), the studio behind the hosted [Expiry Watch](https://boringutils.com/expiry-watch). This action doesn’t use Expiry Watch or any Boring Utils server. Only the optional [check-in template](#optional-notice-when-scheduled-runs-stop) calls us, from a separate job you add yourself.
 
 ## Usage
 
@@ -34,9 +34,34 @@ jobs:
 
 List each registered domain itself, not only its subdomains: a registration is looked up under exactly the name you list (see [What it checks](#what-it-checks)).
 
-Every name you list also gets the TLS certificate check on port 443; there’s no registration-only option. A registered domain that doesn’t serve HTTPS therefore fails as “could not check”.
+By default, every name you list also gets the TLS certificate check on port 443, so a registered domain that doesn’t serve HTTPS fails as “could not check”. For one that isn’t meant to, see [When only www serves HTTPS](#when-only-www-serves-https).
 
 `v1` is a release branch that only moves forward, to each 1.x release; its history is never rewritten. Each release also gets a version tag that never moves, starting with `v1.0.0`. To review every change before it runs, pin a version tag or a full commit SHA instead.
+
+## When only www serves HTTPS
+
+Say a client’s site is at `www.example.com`, and `example.com` is registered but doesn’t answer on port 443. List both names, and name `example.com` in `registration-only`, available from `v1.3.0`. In the [workflow above](#usage), the step becomes:
+
+```yaml
+      - uses: hal-boring-utils/check-expiry-action@v1.3.0
+        with:
+          domains: |
+            www.example.com
+            example.com
+          registration-only: example.com
+```
+
+The action still checks the certificate of `www.example.com` and looks up both registrations, and any of these can fail the run. The registration of `www.example.com` usually shows as “Unknown”, which alone doesn’t. The action makes no TLS connection to `example.com`, and the run log and the job summary show that certificate as “Skipped”.
+
+- **Skipping TLS hides its faults.** By default, the action checks TLS for every name in `domains`; `registration-only` turns that off for the names in it. If a skipped certificate has expired or doesn’t match the name, the action won’t tell you. So keep `www`, and any other name that serves HTTPS or should, in `domains` but not in `registration-only`. That includes a bare domain that only redirects to `www`: over HTTPS, a browser checks its certificate before it follows the redirect.
+- **An unknown registration date for a name in `registration-only` fails the run**, whatever `fail-on-warning` says, because it’s all the action checks for that name. You don’t need to name it in [`require-registration`](#optional-fail-when-a-registration-date-is-unknown) too. If a registered domain shows as “not found in the registry”, check with its registrar before you drop it from the list: the registration may be gone. If the registry has the domain but publishes no date the action can read, take the name out of `domains` and `registration-only`, and watch its expiry with its registrar.
+
+**Optional: with the [check-in template](#optional-notice-when-scheduled-runs-stop).** The template still pins v1.1.5, which doesn’t have this input. In your copy’s `expiry` job:
+
+1. On the `- uses:` line, replace the commit SHA with the full one given in the [v1.3.0 release notes](https://github.com/hal-boring-utils/check-expiry-action/releases/tag/v1.3.0), and the version comment after it with `# v1.3.0`.
+2. Under `with:`, list both names in `domains` and add `registration-only: example.com`, indented like `domains:`, with your own names in place of the examples.
+
+Leave the `check_in` job as it is. It still checks in only after the whole `expiry` job passes, so a bad certificate on `www.example.com` or an unknown date for `example.com` means no check-in.
 
 ## How you hear about a failure
 
@@ -71,9 +96,9 @@ If the expiry date of `example.com` is unknown, the run then fails, even with `f
 
 The [check-in template below](#optional-notice-when-scheduled-runs-stop) still pins v1.1.5, which doesn’t have this input, so adding the input alone changes nothing.
 
-**Before you start, check that HTTPS works on the bare domain.** The exact bare registered domain (the apex, such as `example.com`) must be in `domains` as well as in `require-registration`. The action checks TLS on port 443 for every entry in `domains`. If the apex fails that check, the `expiry` job fails and the run doesn’t check in, even when RDAP returns a readable expiry date.
+**Before you start, check that HTTPS works on the bare domain.** The exact bare registered domain (the apex, such as `example.com`) must be in `domains` as well as in `require-registration`, and v1.2.0, pinned below, checks TLS on port 443 for every entry in `domains`. If the apex fails that check, the `expiry` job fails and the run doesn’t check in, even when RDAP returns a readable expiry date.
 
-If only `www` has working HTTPS, list just `www.example.com` in `domains`, omit `require-registration` for this site, and monitor the registration of `example.com` separately through its registrar.
+If only `www` is meant to serve HTTPS, follow [When only www serves HTTPS](#when-only-www-serves-https) instead of the steps below.
 
 If the run log shows `certificate: OK` and a registration expiry date for the apex, make both changes in your copy’s `expiry` job:
 
@@ -98,7 +123,7 @@ What to expect:
 
 - **Late** is counted from the last check-in, not from a time of day: about 30 hours with the settings above, which leaves room for [GitHub’s delays](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). The run may be delayed or dropped, the check may have failed (warnings fail it by default), or the call may not have reached us, so look at the runs in Actions.
 - **A run that passes doesn’t clear it by itself:** a later check-in that we count does. Runs started by hand and re-runs don’t check in: the template needs a `schedule` event and a [`github.run_attempt`](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts) of 1.
-- **On time** doesn’t mean every date was read: an unknown registration date alone doesn’t fail the check, unless you [change your copy to require it](#use-it-with-the-check-in-template).
+- **On time** doesn’t mean everything was checked. An unknown registration date alone doesn’t fail the check, unless you [change your copy to require it](#use-it-with-the-check-in-template). A name in [`registration-only`](#when-only-www-serves-https) does need a known date, but its certificate is skipped.
 - **A check-in the workflow can’t confirm** shows a warning, and the run still passes. We may have counted it anyway.
 - **Our emails** can be late or go missing too, so look at the runs now and then.
 
@@ -106,8 +131,8 @@ What to expect:
 
 For each domain:
 
-- **Certificate.** The action connects to port 443, sends the host name (SNI) and verifies the chain and the host name with Python’s `ssl.create_default_context()` and the runner’s trust store. Then it reads the certificate’s start and expiry dates. If verification fails, that’s a failure, with the reason: an expired certificate, a hostname mismatch, a self-signed certificate, or a chain it can’t complete (`unable to get local issuer certificate`). If it can’t connect at all, that’s a failure too, reported as “could not check” and never as “expired”.
-- **Domain registration.** It asks the registry for the name’s TLD, found in IANA’s bootstrap file (`https://data.iana.org/rdap/dns.json`), about exactly the name you list, over RDAP, and reads the expiry date: the event whose `eventAction` is `expiration`. It uses an answer only when it is the registry’s domain record of that same name: its `objectClassName` is `domain`, and each name it gives (`ldhName`, `unicodeName`) is the name you listed. A subdomain such as `www.example.com` usually has no record of its own, so its registration shows as “Unknown” with a note to list its registered domain too: list `example.com` as well, and the `example.com` row shows its date, if the registry gives one the action can read. When the registry is down, doesn’t know the name, answers about a different name, or answers without an expiry date or with one the action can’t read as a full RFC 3339 date and time with its UTC offset (RDAP’s date format, [RFC 9083, section 3](https://www.rfc-editor.org/rfc/rfc9083#section-3)), or when IANA’s bootstrap file gives no RDAP lookup for the name’s ending, the registration shows as “Unknown” with the reason, and that alone doesn’t fail the run unless [`require-registration`](#optional-fail-when-a-registration-date-is-unknown) lists the name. Each name is looked up and counted once, however you write it: as a URL, in capitals, with a final dot, or an international name in Unicode or in its `xn--` form.
+- **Certificate.** By default, the action connects to port 443, sends the host name (SNI) and verifies the chain and the host name with Python’s `ssl.create_default_context()` and the runner’s trust store. Then it reads the certificate’s start and expiry dates. If verification fails, that’s a failure, with the reason: an expired certificate, a hostname mismatch, a self-signed certificate, or a chain it can’t complete (`unable to get local issuer certificate`). If it can’t connect at all, that’s a failure too, reported as “could not check” and never as “expired”. A name in [`registration-only`](#when-only-www-serves-https) gets no certificate check and shows as “Skipped”.
+- **Domain registration.** It asks the registry for the name’s TLD, found in IANA’s bootstrap file (`https://data.iana.org/rdap/dns.json`), about exactly the name you list, over RDAP, and reads the expiry date: the event whose `eventAction` is `expiration`. It uses an answer only when it is the registry’s domain record of that same name: its `objectClassName` is `domain`, and each name it gives (`ldhName`, `unicodeName`) is the name you listed. A subdomain such as `www.example.com` usually has no record of its own, so its registration shows as “Unknown” with a note to list its registered domain too: list `example.com` as well, and the `example.com` row shows its date, if the registry gives one the action can read. When the registry is down, doesn’t know the name, answers about a different name, or answers without an expiry date or with one the action can’t read as a full RFC 3339 date and time with its UTC offset (RDAP’s date format, [RFC 9083, section 3](https://www.rfc-editor.org/rfc/rfc9083#section-3)), or when IANA’s bootstrap file gives no RDAP lookup for the name’s ending, the registration shows as “Unknown” with the reason, and that alone doesn’t fail the run unless [`require-registration`](#optional-fail-when-a-registration-date-is-unknown) or [`registration-only`](#when-only-www-serves-https) lists the name. Each name is looked up and counted once, however you write it: as a URL, in capitals, with a final dot, or an international name in Unicode or in its `xn--` form.
 - **IP addresses** get the certificate check only.
 
 Results go to the run log and to the job summary, a table with a row for each host and a count of failures, warnings and unknown registration dates. Failures and warnings also appear as annotations; GitHub shows only a limited number of annotations per step, so the log and the summary are the full record. Each expiry is shown as an ISO 8601 time in UTC, such as `2027-08-13T04:00:00Z`, with any fraction of a second a registry gives, to the microsecond.
@@ -118,27 +143,28 @@ Results go to the run log and to the job summary, a table with a row for each ho
 
 Everything runs on the runner, which connects to:
 
-- each host you list, on port 443: a TLS handshake, and no page is requested
+- each host you list, except names in `registration-only`, on port 443: a TLS handshake, and no page is requested
 - `data.iana.org`, once per run, for the bootstrap file (data that lists each TLD’s RDAP server)
 - each registry’s RDAP server, once per domain name you list, and any address it redirects to
 
-Requests to IANA and the registries name the action in their user agent, `boringutils-expiry-action/1.2 (+https://boringutils.com/expiry-watch)`, so their operators can see what is asking. Each name is looked up as itself, so the registries see every domain name you list, subdomains included.
+Requests to IANA and the registries name the action in their user agent, `boringutils-expiry-action/1.3 (+https://boringutils.com/expiry-watch)`, so their operators can see what is asking. Each name is looked up as itself, so the registries see every domain name you list, subdomains included.
 
 ## Inputs
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `domains` | (required) | Domains or IP addresses, separated by newlines, commas or spaces. URLs work too; only the host name is used, and the check always uses port 443. Text after `#` is ignored. A registration is looked up under exactly the name listed, so list a subdomain’s registered domain too to check that registration. Every name listed also gets the TLS certificate check. |
+| `domains` | (required) | Domains or IP addresses, separated by newlines, commas or spaces. URLs work too; only the host name is used, and the check always uses port 443. Text after `#` is ignored. A registration is looked up under exactly the name listed, so list a subdomain’s registered domain too to check that registration. By default, every name listed also gets the TLS certificate check; names in `registration-only` don’t. |
 | `cert-days` | `auto` | When a certificate warns. `auto` uses the lifetime rule below. A whole number warns when fewer than that many days are left; `0` never warns. An expired certificate always fails. |
 | `domain-days` | `30` | Warn when a registration expires in fewer than this many days. A whole number; `0` never warns. An expired registration always fails. |
 | `fail-on-warning` | `true` | `true` or `false`. With `false`, warnings are reported without failing the step. Failures always fail it. |
 | `require-registration` | (none) | Names whose registration must have a known expiry date, separated by newlines, commas or spaces. For these names, an unknown date is a failure, whatever `fail-on-warning` says. Each must be a bare name that `domains` lists too, such as `example.com`. Capitals, one final dot, repeats, and an international name in Unicode or in its `xn--` form are fine. |
+| `registration-only` | (none) | Names that serve no HTTPS, written by the same rules as `require-registration`. The action makes no TLS connection to them and shows their certificate as “Skipped”, so [leave out any name that serves HTTPS](#when-only-www-serves-https), even only to redirect. An unknown registration date is a failure for these names too. A name can be in both inputs, and counts once. |
 
 Everything from the first `#` on a line to the end of that line is read as a comment, even when the `#` is inside a URL. So the line `https://app.example.com/#/login, https://api.example.com/` checks `app.example.com` and skips `api.example.com`, because that host comes after the `#`. To keep later hosts from being dropped, put each URL on its own line, or remove the `#` and everything after it from each URL before you list it.
 
 An input the action can’t read, such as `cert-days: -5`, an entry in `domains` that isn’t a domain name or IP address, an international name it could read as two different domains (see [Limits](#limits)), or `fail-on-warning: no`, fails the step with an error that names the input and says what it accepts, before anything is checked. This covers a lone `.`, a leading dot, more than one final dot (one final dot is fine), and brackets left unclosed, followed by anything but a numeric port, or around anything but an IPv6 address, such as `.example.com` or `[2001:db8::1]unexpected`: they’re refused, never trimmed into a host you didn’t list.
 
-`require-registration` is stricter, so that a typo can’t quietly leave a name out. A URL, a port, an IP address, a `#` comment or a name that `domains` doesn’t list fails the step the same way. The name itself must be listed: `www.example.com` in `domains` doesn’t cover `example.com`.
+`require-registration` and `registration-only` are stricter, so that a typo can’t quietly leave a name out. A URL, a port, an IP address, a `#` comment or a name that `domains` doesn’t list fails the step the same way. The name itself must be listed: `www.example.com` in `domains` doesn’t cover `example.com`.
 
 The error doesn’t repeat what you typed, so with a long list, check each entry against the rules above. That isn’t a way to keep a value private: GitHub may show a step’s inputs in the run log itself. List host names in `domains`, never a URL with a user name, password or token in it.
 
@@ -147,9 +173,9 @@ The error doesn’t repeat what you typed, so with a long list, check each entry
 | Output | Meaning |
 | --- | --- |
 | `warnings` | Number of warnings. |
-| `failures` | Number of failures: an expired, untrusted or unreachable certificate, an expired registration, or an unknown date for a name in `require-registration`. |
+| `failures` | Number of failures: an expired, untrusted or unreachable certificate, an expired registration, or an unknown date for a name in `require-registration` or `registration-only`. |
 
-Each host counts once for its certificate and once for its registration. The run log and the job summary also count unknown registration dates. An unknown date for a name in `require-registration` counts there and as a failure.
+Each host counts once for its certificate and once for its registration; a skipped certificate counts as neither a warning nor a failure. The run log and the job summary also count unknown registration dates. An unknown date for a name in `require-registration` or `registration-only` counts there and as a failure.
 
 ## The lifetime rule (`cert-days: auto`)
 
@@ -167,11 +193,11 @@ Certificates valid for only a few days have hours left by this rule, so a daily 
 - **One address.** The certificate check connects to whichever address the runner resolves. Behind a CDN or load balancer, other edges or nodes can serve a different certificate.
 - **Expired certificates.** When verification fails, the action reports the reason but not the dates, because Python only reads the dates of a certificate it verified.
 - **Port 443 only**, and the runner’s network: a host that is private or firewalled from GitHub’s runners shows as “could not check”.
-- It informs; it doesn’t guarantee. A passing run means the checks found nothing at that moment.
+- It informs; it doesn’t guarantee. A passing run means nothing that fails it turned up at that moment. Its log can still show unknown dates, skipped certificates and, with `fail-on-warning: false`, warnings.
 
 ## Email alerts without CI
 
-If you’d rather get an email than a failed run, our hosted [Expiry Watch](https://boringutils.com/expiry-watch) checks the same things daily and emails you alerts, free for up to 10 domains.
+If you’d rather get an email than a failed run, our hosted [Expiry Watch](https://boringutils.com/expiry-watch) checks certificates and registration expiry dates once a day and emails you alerts, free for up to 10 domains. It’s a separate service: it times its alerts by its own rules, doesn’t read this action’s settings and has no `registration-only` option.
 
 ## Development
 
