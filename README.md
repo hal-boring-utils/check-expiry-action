@@ -4,7 +4,9 @@ A GitHub Action for a scheduled workflow. By default, it checks the TLS certific
 
 It runs on your runner and needs no account, API key or token. It’s one Python 3 script that uses only the standard library: GitHub fetches the action like any other, but no extra packages are installed and no dependency code is downloaded at runtime. Besides your hosts’ certificates, the only data it fetches is the RDAP data described below, and it sends nothing to us: no telemetry. GitHub’s Ubuntu and macOS runners already have `python3`; Windows runners are untested.
 
-Made by Boring Utils ([boringutils.com](https://boringutils.com)), the studio behind the hosted [Expiry Watch](https://boringutils.com/expiry-watch). This action doesn’t use Expiry Watch or any Boring Utils server. Only the optional [check-in template](#optional-notice-when-scheduled-runs-stop) calls us, from a separate job you add yourself.
+Made by Boring Utils ([boringutils.com](https://boringutils.com)), the studio behind the hosted [Expiry Watch](https://boringutils.com/expiry-watch). This action doesn’t use Expiry Watch or any Boring Utils server. Only the optional [check-in templates](#optional-notice-when-scheduled-runs-stop) call us, from a separate job you add yourself.
+
+**Setting up one client’s website?** Copy a ready-made workflow instead of combining the snippets below: [choose one of three](#choose-one-template), by whether the bare domain serves HTTPS and whether its registration date must be known. Each runs this check every day and helps you notice when scheduled runs stop.
 
 ## Usage
 
@@ -56,12 +58,7 @@ The action still checks the certificate of `www.example.com` and looks up both r
 - **Skipping TLS hides its faults.** By default, the action checks TLS for every name in `domains`; `registration-only` turns that off for the names in it. If a skipped certificate has expired or doesn’t match the name, the action won’t tell you. So keep `www`, and any other name that serves HTTPS or should, in `domains` but not in `registration-only`. That includes a bare domain that only redirects to `www`: over HTTPS, a browser checks its certificate before it follows the redirect.
 - **An unknown registration date for a name in `registration-only` fails the run**, whatever `fail-on-warning` says, because it’s all the action checks for that name. You don’t need to name it in [`require-registration`](#optional-fail-when-a-registration-date-is-unknown) too. If a registered domain shows as “not found in the registry”, check with its registrar before you drop it from the list: the registration may be gone. If the registry has the domain but publishes no date the action can read, take the name out of `domains` and `registration-only`, and watch its expiry with its registrar.
 
-**Optional: with the [check-in template](#optional-notice-when-scheduled-runs-stop).** The template still pins v1.1.5, which doesn’t have this input. In your copy’s `expiry` job:
-
-1. On the `- uses:` line, replace the commit SHA with the full one given in the [v1.3.0 release notes](https://github.com/hal-boring-utils/check-expiry-action/releases/tag/v1.3.0), and the version comment after it with `# v1.3.0`.
-2. Under `with:`, list both names in `domains` and add `registration-only: example.com`, indented like `domains:`, with your own names in place of the examples.
-
-Leave the `check_in` job as it is. It still checks in only after the whole `expiry` job passes, so a bad certificate on `www.example.com` or an unknown date for `example.com` means no check-in.
+**Optional: with the [check-in template](#optional-notice-when-scheduled-runs-stop).** Copy [`scheduled-check-in-www-only.yml`](https://github.com/hal-boring-utils/check-expiry-action/blob/main/examples/scheduled-check-in-www-only.yml), which already has the step above, and put your own names in both `domains` and `registration-only`. It checks in only after the whole `expiry` job passes, so a bad certificate on `www.example.com` or an unknown date for `example.com` means no check-in.
 
 ## How you hear about a failure
 
@@ -94,36 +91,50 @@ If the expiry date of `example.com` is unknown, the run then fails, even with `f
 
 ### Use it with the check-in template
 
-The [check-in template below](#optional-notice-when-scheduled-runs-stop) still pins v1.1.5, which doesn’t have this input, so adding the input alone changes nothing.
+Copy [`scheduled-check-in-require-registration.yml`](https://github.com/hal-boring-utils/check-expiry-action/blob/main/examples/scheduled-check-in-require-registration.yml), which already names `example.com` in `require-registration`, and put your own registered domain there and in `domains`.
 
-**Before you start, check that HTTPS works on the bare domain.** The exact bare registered domain (the apex, such as `example.com`) must be in `domains` as well as in `require-registration`, and v1.2.0, pinned below, checks TLS on port 443 for every entry in `domains`. If the apex fails that check, the `expiry` job fails and the run doesn’t check in, even when RDAP returns a readable expiry date.
+**Before you start, check that HTTPS works on the bare domain.** The exact bare registered domain (the apex, such as `example.com`) must be in `domains` as well as in `require-registration`, and this template checks TLS on port 443 for every entry in `domains`. If the apex fails that check, the `expiry` job fails and the run doesn’t check in, even when RDAP returns a readable expiry date.
 
-If only `www` is meant to serve HTTPS, follow [When only www serves HTTPS](#when-only-www-serves-https) instead of the steps below.
+If only `www` is meant to serve HTTPS, follow [When only www serves HTTPS](#when-only-www-serves-https) instead.
 
-If the run log shows `certificate: OK` and a registration expiry date for the apex, make both changes in your copy’s `expiry` job:
-
-1. Replace the whole `- uses:` line, including its commit SHA and `# v1.1.5` comment, with `- uses: hal-boring-utils/check-expiry-action@1c1de52a094870988bdc057d29d349c0f2f66342 # v1.2.0`.
-2. Under `with:`, keep your `domains:` list, with the apex in it, and add `require-registration: example.com`, indented like `domains:`, with your own registered domain in place of `example.com`.
-
-An unknown registration date for that domain then fails the `expiry` job, and that run doesn’t check in. Re-running it, or starting a run by hand, can’t check in either, even if it passes: only a later scheduled run that passes on its first attempt can.
+An unknown registration date for that domain fails the `expiry` job, and that run doesn’t check in. Re-running it, or starting a run by hand, can’t check in either, even if it passes: only a later scheduled run that passes on its first attempt can.
 
 ## Optional: notice when scheduled runs stop
 
-A scheduled run that never starts leaves no failed run to notice. [`examples/scheduled-check-in.yml`](examples/scheduled-check-in.yml) adds a second job to the daily check: after a scheduled check passes, it calls a private link at [Boring Utils job check-ins](https://boringutils.com/job-check-ins), and we email you if the next call is late. The action itself still needs no account and sends us nothing. Check-ins are a separate hosted service: one job is free, with a confirmed email address, and the call carries no domain, repository name or result.
+A scheduled run that never starts leaves no failed run to notice. Each template below adds a second job to the daily check: after a scheduled check passes, it calls a private link at [Boring Utils job check-ins](https://boringutils.com/job-check-ins), and we email you if the next call is late. The action itself still needs no account and sends us nothing. Check-ins are a separate hosted service: one job is free, with a confirmed email address, and the call carries no domain, repository name or result.
 
 Use it in the repository a client’s site is deployed from, and list only that site’s hosts: [GitHub’s terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions) keep its hosted runners for the repository’s own project. Before you turn it on in a private repository, check your [Actions time allowance](https://docs.github.com/en/billing/concepts/product-billing/github-actions): the second job uses runner time too.
 
+### Choose one template
+
+| Your site | Copy this one | If the date for `example.com` is unknown |
+| --- | --- | --- |
+| `example.com` and `www.example.com` both serve HTTPS, and the registration date must be known | [`scheduled-check-in-require-registration.yml`](https://github.com/hal-boring-utils/check-expiry-action/blob/main/examples/scheduled-check-in-require-registration.yml) | The run fails and doesn’t check in |
+| Only `www.example.com` serves HTTPS: `example.com` is registered but doesn’t answer on port 443, not even to redirect | [`scheduled-check-in-www-only.yml`](https://github.com/hal-boring-utils/check-expiry-action/blob/main/examples/scheduled-check-in-www-only.yml) | The run fails and doesn’t check in |
+| Both serve HTTPS, and an unknown date is acceptable, for example because the registry publishes none | [`scheduled-check-in.yml`](https://github.com/hal-boring-utils/check-expiry-action/blob/main/examples/scheduled-check-in.yml) (the default) | The log says “Unknown”, and the run can still pass and check in |
+
+- **Use only one for each site.** Two would share a link, so one could go on checking in and hide that the other had stopped.
+- **If `https://example.com` redirects to `www`, it serves HTTPS,** so don’t use the www-only template: it [never checks the bare domain’s certificate](#when-only-www-serves-https).
+- **Unknown doesn’t mean expired, or fine.** The action couldn’t read a date, and the log says why: [look it up with the registrar](#optional-fail-when-a-registration-date-is-unknown). A registration the registry says has expired fails the run in all three, and the log gives its date and says “expired”.
+
+All three pin the action to the full commit SHA of v1.3.0, so there’s no version to edit.
+
+### Set it up
+
+Already using an older copy? Keep its job and secret, note its hosts and schedule, and start at step 3.
+
 1. [Add a job](https://boringutils.com/job-check-ins) that runs every 1 day with, say, 6 hours’ grace. Its name appears in the emails, so keep private client details out of it.
 2. Save its link, shown once, as a [repository Actions secret](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets) named `BORING_UTILS_EXPIRY_PING`. Use the link for this workflow only, and keep it out of files, logs and issues: anyone who has it can check in. Skip the backup steps shown beside it.
-3. Copy the template to `.github/workflows/expiry.yml` on the default branch, in place of the basic workflow, and replace the example hosts.
-4. After the next scheduled run, look for “On time” beside the job on [your jobs page](https://boringutils.com/manage). Until we count a first check-in, nothing can be late and no email goes out.
-5. Still “Waiting for its first ping”? In Actions, find a scheduled run (runs started by hand and re-runs skip `check_in`), see that `expiry` passed, and read any warning on `check_in`. Check the secret’s name, and save the link in it again if in doubt. If you no longer have the link, make a new URL beside the job and update the secret. Then wait for the next scheduled run.
+3. Copy your template to `.github/workflows/expiry.yml` on the default branch, in place of the basic workflow or your older copy. Replace every example host, in `domains` and, in the two stricter templates, in `require-registration` or `registration-only` too. That input takes your bare registered domain, written as it is in `domains`: a name `domains` doesn’t list fails the run before anything is checked. Leave no example host in `domains`: it would be checked too, and could pass.
+4. Check what it covers, without sending a check-in: in Actions, choose “Expiry check with check-in”, then “Run workflow”. A run started by hand skips `check_in`. In the run’s summary, look for your own hosts and no others. Each certificate should say “OK”, except the bare domain’s in the www-only template, which says “Skipped”. The bare domain’s registration should show an expiry date: only the default template passes without one. For `www`, an “Unknown” registration is normal.
+5. After the next scheduled run, look for “On time” beside the job on [your jobs page](https://boringutils.com/manage). A run that passed isn’t proof of a check-in: one we didn’t confirm only shows a warning. Until we count a first check-in, nothing can be late and no email goes out.
+6. Still “Waiting for its first ping”? In Actions, find a scheduled run (runs started by hand and re-runs skip `check_in`), see that `expiry` passed, and read any warning on `check_in`. Check the secret’s name, and save the link in it again if in doubt. If you no longer have the link, make a new URL beside the job and update the secret. Then wait for the next scheduled run.
 
 What to expect:
 
-- **Late** is counted from the last check-in, not from a time of day: about 30 hours with the settings above, which leaves room for [GitHub’s delays](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). The run may be delayed or dropped, the check may have failed (warnings fail it by default), or the call may not have reached us, so look at the runs in Actions.
+- **Late** is counted from the last check-in, not from a time of day: about 30 hours with the settings above, which leaves room for [GitHub’s delays](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). The run may be delayed or dropped, the check may have failed (warnings fail it by default, and so does an unknown date in the two stricter templates), or the call may not have reached us, so look at the runs in Actions.
 - **A run that passes doesn’t clear it by itself:** a later check-in that we count does. Runs started by hand and re-runs don’t check in: the template needs a `schedule` event and a [`github.run_attempt`](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts) of 1.
-- **On time** doesn’t mean everything was checked. An unknown registration date alone doesn’t fail the check, unless you [change your copy to require it](#use-it-with-the-check-in-template). A name in [`registration-only`](#when-only-www-serves-https) does need a known date, but its certificate is skipped.
+- **On time** doesn’t mean everything was checked. An unknown registration date alone doesn’t fail the default template’s check, so [use the one that requires it](#use-it-with-the-check-in-template) if it should. A name in [`registration-only`](#when-only-www-serves-https) does need a known date, but its certificate is skipped.
 - **A check-in the workflow can’t confirm** shows a warning, and the run still passes. We may have counted it anyway.
 - **Our emails** can be late or go missing too, so look at the runs now and then.
 
@@ -210,4 +221,4 @@ INPUT_DOMAINS="example.com" python3 -I check_expiry.py  # a real check from your
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Made by Boring Utils.
+MIT. See [LICENSE](https://github.com/hal-boring-utils/check-expiry-action/blob/main/LICENSE). Made by Boring Utils.

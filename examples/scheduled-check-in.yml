@@ -1,4 +1,7 @@
 # Optional: the daily expiry check, plus a check-in that helps you notice when scheduled runs stop.
+# This is the default: it checks the certificate of every host, and an unknown registration date
+# alone doesn't fail the run. Use one template only. To need that date, or if only www serves HTTPS:
+# https://github.com/hal-boring-utils/check-expiry-action#choose-one-template
 # To use it, copy it to .github/workflows/expiry.yml on the default branch of the repository your
 # client's site is deployed from, and list only that site's hosts. The setup, step by step:
 # https://github.com/hal-boring-utils/check-expiry-action#optional-notice-when-scheduled-runs-stop
@@ -15,7 +18,7 @@ jobs:
   expiry:
     runs-on: ubuntu-latest
     steps:
-      - uses: hal-boring-utils/check-expiry-action@b8c29cd135213babea9be6117c0f29460992d5df # v1.1.5
+      - uses: hal-boring-utils/check-expiry-action@c9bfcf1ed0e64147f504e8e07c09783f6060de48 # v1.3.0
         with:
           # Example hosts: replace them with the hosts of the site this repository deploys.
           domains: |
