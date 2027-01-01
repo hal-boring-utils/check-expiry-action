@@ -19,7 +19,7 @@ jobs:
   expiry:
     runs-on: ubuntu-latest
     steps:
-      - uses: hal-boring-utils/check-expiry-action@c9bfcf1ed0e64147f504e8e07c09783f6060de48 # v1.3.0
+      - uses: hal-boring-utils/check-expiry-action@f8d02a576f4a77421c85740df767afba96220c49 # v1.3.1
         with:
           # Example hosts: replace them with the hosts of the site this repository deploys.
           domains: |

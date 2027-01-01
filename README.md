@@ -45,7 +45,7 @@ By default, every name you list also gets the TLS certificate check on port 443,
 Say a client’s site is at `www.example.com`, and `example.com` is registered but doesn’t answer on port 443. List both names, and name `example.com` in `registration-only`, available from `v1.3.0`. In the [workflow above](#usage), the step becomes:
 
 ```yaml
-      - uses: hal-boring-utils/check-expiry-action@v1.3.0
+      - uses: hal-boring-utils/check-expiry-action@v1.3.1
         with:
           domains: |
             www.example.com
@@ -75,7 +75,7 @@ See [GitHub’s docs on scheduled events](https://docs.github.com/en/actions/ref
 Sometimes the action can’t tell when a registration expires, for example because the registry is down or its answer has no date the action can read. By default that shows as “Unknown”, and an unknown date alone doesn’t fail the run. To make it fail for a client’s domain, name that domain in `require-registration`, available from `v1.2.0`. In the [workflow above](#usage), the step becomes:
 
 ```yaml
-      - uses: hal-boring-utils/check-expiry-action@v1.2.0
+      - uses: hal-boring-utils/check-expiry-action@v1.3.1
         with:
           domains: |
             example.com
@@ -115,13 +115,13 @@ Use it in the repository a client’s site is deployed from, and list only that 
 
 - **Use only one for each site.** Two would share a link, so one could go on checking in and hide that the other had stopped.
 - **If `https://example.com` redirects to `www`, it serves HTTPS,** so don’t use the www-only template: it [never checks the bare domain’s certificate](#when-only-www-serves-https).
-- **Unknown doesn’t mean expired, or fine.** The action couldn’t read a date, and the log says why: [look it up with the registrar](#optional-fail-when-a-registration-date-is-unknown). A registry expiry date that has passed fails the run in all three. They use v1.3.0, so the log gives the date and says “expired”, where v1.3.1 says “registry expiry date passed”. Both report the same date, and neither proves a lapse: [confirm the renewal with the registrar](#when-the-registrys-date-has-passed).
+- **Unknown doesn’t mean expired, or fine.** The action couldn’t read a date, and the log says why: [look it up with the registrar](#optional-fail-when-a-registration-date-is-unknown). A registry expiry date that has passed fails the run in all three. The log says “registry expiry date passed” and gives the date. That doesn’t prove a lapse: [confirm the renewal with the registrar](#when-the-registrys-date-has-passed).
 
-All three pin the action to the full commit SHA of v1.3.0, so there’s no version to edit.
+All three pin the action to the full commit SHA of v1.3.1, so there’s no version to edit. Older pinned copies don’t update themselves: to get the corrected wording in an existing v1.3.0 template, copy only the `uses:` line from its matching new template and keep your custom settings.
 
 ### Set it up
 
-Already using an older copy? Keep its job and secret, note its hosts and schedule, and start at step 3.
+Replacing the whole template? Keep your job and secret. Note your hosts, other inputs and schedule, then start at step 3 and restore those settings in the new copy.
 
 1. [Add a job](https://boringutils.com/job-check-ins) that runs every 1 day with, say, 6 hours’ grace. Its name appears in the emails, so keep private client details out of it.
 2. Save its link, shown once, as a [repository Actions secret](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets) named `BORING_UTILS_EXPIRY_PING`. Use the link for this workflow only, and keep it out of files, logs and issues: anyone who has it can check in. Skip the backup steps shown beside it.
