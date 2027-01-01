@@ -328,9 +328,10 @@ def domain_finding(expires: datetime | None, now: datetime, warn_days: int) -> F
     if expires is None:
         return Finding(UNKNOWN, "no expiry published by the registry")
     left = days_left(expires, now)
-    text = f"expires {utc_timestamp(expires)} ({describe_days(left)})"
+    # Never "expired": the registrar can hold another date, so this alone doesn't prove a lapse.
     if left < 0:
-        return Finding(FAIL, text)
+        return Finding(FAIL, f"registry expiry date passed {utc_timestamp(expires)}; confirm renewal with registrar now")
+    text = f"expires {utc_timestamp(expires)} ({describe_days(left)})"
     if left < warn_days:
         return Finding(WARN, f"{text}; warns under {warn_days} days")
     return Finding(OK, text)

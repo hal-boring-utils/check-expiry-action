@@ -15,11 +15,11 @@ inputs:
     required: false
     default: auto
   domain-days:
-    description: Warn when a domain registration expires in fewer than this many days. A whole number, 0 or more; 0 never warns, and an expired registration still fails.
+    description: Warn when a domain registration expires in fewer than this many days. A whole number, 0 or more; 0 never warns, and a registry expiry date that has passed still fails. That date is not proof of a lapse, so confirm the renewal with the registrar.
     required: false
     default: '30'
   fail-on-warning:
-    description: "'true' or 'false'. With 'true', warnings fail the step too. Failures (an expired, untrusted or unreachable certificate, an expired registration, or an unknown date for a name in 'require-registration' or 'registration-only') always fail it."
+    description: "'true' or 'false'. With 'true', warnings fail the step too. Failures (an expired, untrusted or unreachable certificate, a registry expiry date that has passed, or an unknown date for a name in 'require-registration' or 'registration-only') always fail it."
     required: false
     default: 'true'
   require-registration:

@@ -41,6 +41,16 @@ class LifetimeRule(unittest.TestCase):
         self.assertEqual(finding.level, ce.FAIL)
         self.assertIn("expired 2 days ago", finding.summary)
 
+    def test_an_expired_certificate_says_expired_and_nothing_about_a_registrar(self):
+        # A certificate's own end date is final, unlike a registry's date, so it keeps the plain word.
+        cases = {
+            1 / 86400: "expires 2027-02-28T23:59:59Z (expired today), 90-day certificate",
+            2: "expires 2027-02-27T00:00:00Z (expired 2 days ago), 90-day certificate",
+        }
+        for days_ago, summary in cases.items():
+            with self.subTest(days_ago=days_ago):
+                self.assertEqual(cert(90, -days_ago), ce.Finding(ce.FAIL, summary))
+
 
 class Thresholds(unittest.TestCase):
     def test_only_whole_numbers_of_zero_or_more_days(self):

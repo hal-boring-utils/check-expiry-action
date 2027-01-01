@@ -586,13 +586,17 @@ class RequiredRegistrations(unittest.TestCase):
         hosts = [*dates, "other.example"]
         urls = {rdap_url(host): registration(host, days) for host, days in dates.items()}
         urls[rdap_url("other.example")] = (503, {})
+        passed = f"{NOW - timedelta(days=3.5):%Y-%m-%dT%H:%M:%S}Z"
         logs = []
         for required in ("", " ".join(dates)):
             with self.subTest(required=required):
                 fake = FakeNetwork({host: HEALTHY for host in hosts}, urls)
                 code, log, summary, outputs = run(fake, domains=" ".join(hosts), require_registration=required)
                 self.assertEqual((code, outputs), (1, "warnings=1\nfailures=1\n"))
-                self.assertIn("(expired 3 days ago)", table(summary)["past.example"][1])
+                self.assertEqual(
+                    table(summary)["past.example"][1],
+                    f"Failure: registry expiry date passed {passed}; confirm renewal with registrar now",
+                )
                 self.assertEqual(table(summary)["other.example"][1], "Unknown: lookup failed: the registry answered HTTP 503")
                 self.assertIn("1 failure, 1 warning, 1 registration date unknown.", summary)
                 logs.append((log, summary))
@@ -759,15 +763,15 @@ class RegistrationOnly(unittest.TestCase):
         code, log, _, outputs = run(fake, **inputs)
         self.assertEqual((code, outputs, commands(log)), (0, "warnings=0\nfailures=0\n", []))
 
-    def test_an_expired_registration_fails_and_one_close_to_expiring_warns(self):
+    def test_a_passed_registry_date_fails_and_one_close_to_expiring_warns(self):
         dates = {"past.example": -3.5, "soon.example": 10.5}
+        passed = f"{NOW - timedelta(days=3.5):%Y-%m-%dT%H:%M:%S}Z"
         urls = {rdap_url(host): registration(host, days) for host, days in dates.items()}
         code, log, summary, outputs = run(FakeNetwork({}, urls), domains=" ".join(dates), registration_only=" ".join(dates), fail_on_warning="false")
         self.assertEqual((code, outputs), (1, "warnings=1\nfailures=1\n"))
         self.assertEqual([line.split("::")[1] for line in commands(log)], ["error title=Domain past.example", "warning title=Domain soon.example"])
         rows = table(summary)
-        self.assertTrue(rows["past.example"][1].startswith("Failure: expires "), rows)
-        self.assertTrue(rows["past.example"][1].endswith("(expired 3 days ago)"), rows)
+        self.assertEqual(rows["past.example"][1], f"Failure: registry expiry date passed {passed}; confirm renewal with registrar now")
         self.assertTrue(rows["soon.example"][1].startswith("Warning: expires "), rows)
         for fail_on_warning, expected in (("true", 1), ("false", 0)):
             with self.subTest(fail_on_warning=fail_on_warning):
@@ -859,12 +863,13 @@ class RegistryDates(unittest.TestCase):
             "west.example": west.astimezone(timezone(timedelta(hours=-8))).strftime("%Y-%m-%dT%H:%M:%S-08:00"),
         }
         # Each shown in UTC with the seconds the registry gave, and lower.example's fraction cut to microseconds.
-        messages = {
-            "upper.example": f"expires {upper:%Y-%m-%dT%H:%M:%S}Z (expired 3 days ago)",
-            "lower.example": f"expires {lower:%Y-%m-%dT%H:%M:%S}.654321Z (expired 2 days ago)",
-            "east.example": f"expires {east:%Y-%m-%dT%H:%M:%S}Z (expired 1 day ago)",
-            "west.example": f"expires {west:%Y-%m-%dT%H:%M:%S}Z (expired 4 days ago)",
+        shown = {
+            "upper.example": f"{upper:%Y-%m-%dT%H:%M:%S}Z",
+            "lower.example": f"{lower:%Y-%m-%dT%H:%M:%S}.654321Z",
+            "east.example": f"{east:%Y-%m-%dT%H:%M:%S}Z",
+            "west.example": f"{west:%Y-%m-%dT%H:%M:%S}Z",
         }
+        messages = {host: f"registry expiry date passed {date}; confirm renewal with registrar now" for host, date in shown.items()}
         fake = FakeNetwork({host: HEALTHY for host in dates}, {rdap_url(host): dated(host, date) for host, date in dates.items()})
         for fail_on_warning in ("true", "false"):
             with self.subTest(fail_on_warning=fail_on_warning):
@@ -876,6 +881,78 @@ class RegistryDates(unittest.TestCase):
                 self.assertTrue(all(cert.startswith("OK: expires ") for cert, _ in rows.values()), rows)
                 self.assertEqual({host: reg for host, (_, reg) in rows.items()}, {host: f"Failure: {message}" for host, message in messages.items()})
                 self.assertIn("4 failures, 0 warnings, 0 registration dates unknown.", summary)
+
+
+class PassedRegistryDates(unittest.TestCase):
+    """A registry date in the past fails and says what to do next. It is only the date the registry
+    publishes, so the report never says the registration itself expired. The clock is fixed, so a date
+    one second either side of it, or of the warning threshold, is exact."""
+
+    # SYNTHETIC: a certificate with 61 days left on the fixed clock.
+    CERT = {"notBefore": "Jan 31 12:00:00 2027 GMT", "notAfter": "May 01 12:00:00 2027 GMT"}
+    CERT_TEXT = "expires 2027-05-01T12:00:00Z (61 days left), 90-day certificate, TLS 1.3"
+
+    def setUp(self):
+        clock = mock.patch.object(ce, "datetime", wraps=datetime)
+        clock.start().now.return_value = datetime(2027, 3, 1, 12, tzinfo=timezone.utc)
+        self.addCleanup(clock.stop)
+
+    def test_a_passed_date_fails_with_the_next_step_on_every_surface(self):
+        # One second and two days ago, each the only problem in its run, so the exit code is its own.
+        for date in ("2027-03-01T11:59:59Z", "2027-02-27T12:00:00Z"):
+            said = f"registry expiry date passed {date}; confirm renewal with registrar now"
+            for domain_days, fail_on_warning in (("30", "true"), ("0", "false")):
+                with self.subTest(date=date, domain_days=domain_days, fail_on_warning=fail_on_warning):
+                    fake = FakeNetwork({"example.com": self.CERT}, {EXAMPLE_COM: dated("example.com", date)})
+                    code, log, summary, outputs = run(fake, domains="example.com", domain_days=domain_days, fail_on_warning=fail_on_warning)
+                    self.assertEqual((code, outputs), (1, "warnings=0\nfailures=1\n"))
+                    self.assertEqual(
+                        log.splitlines(),
+                        [
+                            "example.com",
+                            f"  certificate: OK: {self.CERT_TEXT}",
+                            f"  registration: Failure: {said}",
+                            f"::error title=Domain example.com::{said}",
+                            "",
+                            "1 failure, 0 warnings, 0 registration dates unknown.",
+                        ],
+                    )
+                    self.assertIn(f"\n| `example.com` | OK: {self.CERT_TEXT} | Failure: {said} |\n", summary)
+                    self.assertIn("\n1 failure, 0 warnings, 0 registration dates unknown. ", summary)
+                    self.assertIn(f"; domain rule: {domain_days} days.\n", summary)
+
+    def test_a_date_still_ahead_or_unknown_is_never_called_passed(self):
+        # One second left, one second under the threshold, exactly on it, and a required date nobody could read.
+        answers = {
+            "second.example": dated("second.example", "2027-03-01T12:00:01Z"),
+            "under.example": dated("under.example", "2027-03-31T11:59:59Z"),
+            "threshold.example": dated("threshold.example", "2027-03-31T12:00:00Z"),
+            "unknown.example": (503, {}),
+        }
+        second = "expires 2027-03-01T12:00:01Z (0 days left); warns under 30 days"
+        under = "expires 2027-03-31T11:59:59Z (29 days left); warns under 30 days"
+        unknown = "expiry date unknown, and 'require-registration' lists this name: lookup failed: the registry answered HTTP 503"
+        fake = FakeNetwork({host: self.CERT for host in answers}, {rdap_url(host): answer for host, answer in answers.items()})
+        code, log, summary, outputs = run(fake, domains=" ".join(answers), require_registration="unknown.example")
+        self.assertEqual((code, outputs), (1, "warnings=2\nfailures=1\n"))
+        self.assertEqual(
+            {host: reg for host, (_, reg) in table(summary).items()},
+            {
+                "second.example": f"Warning: {second}",
+                "under.example": f"Warning: {under}",
+                "threshold.example": "OK: expires 2027-03-31T12:00:00Z (30 days left)",
+                "unknown.example": f"Failure: {unknown}",
+            },
+        )
+        self.assertEqual(
+            commands(log),
+            [
+                f"::warning title=Domain second.example::{second}",
+                f"::warning title=Domain under.example::{under}",
+                f"::error title=Domain unknown.example::{unknown}",
+            ],
+        )
+        self.assertIn("1 failure, 2 warnings, 1 registration date unknown.", summary)
 
 
 class ExpiryTimes(unittest.TestCase):

@@ -1,6 +1,6 @@
 # Check certificate and domain expiry
 
-A GitHub Action for a scheduled workflow. By default, it checks the TLS certificate and the domain registration of each domain you list, and fails the run when either has expired or is close to expiring, or when a certificate can’t be verified or reached. Every result goes to the run log and the job summary.
+A GitHub Action for a scheduled workflow. By default, it checks the TLS certificate and the domain registration of each domain you list, and fails the run when a certificate has expired, when the registry’s expiry date for a domain has passed, when either date is close, or when a certificate can’t be verified or reached. Every result goes to the run log and the job summary.
 
 It runs on your runner and needs no account, API key or token. It’s one Python 3 script that uses only the standard library: GitHub fetches the action like any other, but no extra packages are installed and no dependency code is downloaded at runtime. Besides your hosts’ certificates, the only data it fetches is the RDAP data described below, and it sends nothing to us: no telemetry. GitHub’s Ubuntu and macOS runners already have `python3`; Windows runners are untested.
 
@@ -115,7 +115,7 @@ Use it in the repository a client’s site is deployed from, and list only that 
 
 - **Use only one for each site.** Two would share a link, so one could go on checking in and hide that the other had stopped.
 - **If `https://example.com` redirects to `www`, it serves HTTPS,** so don’t use the www-only template: it [never checks the bare domain’s certificate](#when-only-www-serves-https).
-- **Unknown doesn’t mean expired, or fine.** The action couldn’t read a date, and the log says why: [look it up with the registrar](#optional-fail-when-a-registration-date-is-unknown). A registration the registry says has expired fails the run in all three, and the log gives its date and says “expired”.
+- **Unknown doesn’t mean expired, or fine.** The action couldn’t read a date, and the log says why: [look it up with the registrar](#optional-fail-when-a-registration-date-is-unknown). A registry expiry date that has passed fails the run in all three. They use v1.3.0, so the log gives the date and says “expired”, where v1.3.1 says “registry expiry date passed”. Both report the same date, and neither proves a lapse: [confirm the renewal with the registrar](#when-the-registrys-date-has-passed).
 
 All three pin the action to the full commit SHA of v1.3.0, so there’s no version to edit.
 
@@ -153,6 +153,12 @@ Results go to the run log and to the job summary, a table with a row for each ho
 
 **Not a browser.** Browsers use their own root stores and rules: some fetch an intermediate certificate the server didn’t send, and they check things this action doesn’t, such as revocation and Certificate Transparency. A browser and this check can disagree, in either direction.
 
+### When the registry’s date has passed
+
+The check fails, whatever `domain-days` and `fail-on-warning` say. From v1.3.1 the message gives the date and the next step. With a made-up date: “registry expiry date passed 2026-12-01T12:00:00Z; confirm renewal with registrar now”. v1.3.0 and earlier say “expired” instead, for the same date.
+
+**That isn’t proof the registration lapsed.** The action reads the registry’s `expiration` event, and the registrar’s own expiration date can differ ([ICANN’s notice to registrars, September 30, 2025](https://itp.cdn.icann.org/en/files/contracted-parties-communications/registrar-registration-expiration-date-30-09-2025-en.pdf)). A date still ahead isn’t proof of a renewal either: the action doesn’t verify payment or renewal. Check both with the registrar.
+
 ## Where it connects
 
 Everything runs on the runner, which connects to:
@@ -169,7 +175,7 @@ Requests to IANA and the registries name the action in their user agent, `boring
 | --- | --- | --- |
 | `domains` | (required) | Domains or IP addresses, separated by newlines, commas or spaces. URLs work too; only the host name is used, and the check always uses port 443. Text after `#` is ignored. A registration is looked up under exactly the name listed, so list a subdomain’s registered domain too to check that registration. By default, every name listed also gets the TLS certificate check; names in `registration-only` don’t. |
 | `cert-days` | `auto` | When a certificate warns. `auto` uses the lifetime rule below. A whole number warns when fewer than that many days are left; `0` never warns. An expired certificate always fails. |
-| `domain-days` | `30` | Warn when a registration expires in fewer than this many days. A whole number; `0` never warns. An expired registration always fails. |
+| `domain-days` | `30` | Warn when a registration expires in fewer than this many days. A whole number; `0` never warns. A [registry expiry date that has passed](#when-the-registrys-date-has-passed) always fails. |
 | `fail-on-warning` | `true` | `true` or `false`. With `false`, warnings are reported without failing the step. Failures always fail it. |
 | `require-registration` | (none) | Names whose registration must have a known expiry date, separated by newlines, commas or spaces. For these names, an unknown date is a failure, whatever `fail-on-warning` says. Each must be a bare name that `domains` lists too, such as `example.com`. Capitals, one final dot, repeats, and an international name in Unicode or in its `xn--` form are fine. |
 | `registration-only` | (none) | Names that serve no HTTPS, written by the same rules as `require-registration`. The action makes no TLS connection to them and shows their certificate as “Skipped”, so [leave out any name that serves HTTPS](#when-only-www-serves-https), even only to redirect. An unknown registration date is a failure for these names too. A name can be in both inputs, and counts once. |
@@ -187,7 +193,7 @@ The error doesn’t repeat what you typed, so with a long list, check each entry
 | Output | Meaning |
 | --- | --- |
 | `warnings` | Number of warnings. |
-| `failures` | Number of failures: an expired, untrusted or unreachable certificate, an expired registration, or an unknown date for a name in `require-registration` or `registration-only`. |
+| `failures` | Number of failures: an expired, untrusted or unreachable certificate, a registry expiry date that has passed, or an unknown date for a name in `require-registration` or `registration-only`. |
 
 Each host counts once for its certificate and once for its registration; a skipped certificate counts as neither a warning nor a failure. The run log and the job summary also count unknown registration dates. An unknown date for a name in `require-registration` or `registration-only` counts there and as a failure.
 
